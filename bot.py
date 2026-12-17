@@ -1,52 +1,27 @@
 # -*- coding: utf-8 -*-
-# График дежурств ОАиР: бот + мини-апп (белая тема, тап-назначение для админов)
-import os, re, json, hmac, hashlib, html, sqlite3, threading, urllib.parse
-from datetime import date, timedelta
+# ============================================================
+#  ГРАФИК ОАиР КМХЦ — бот дежурств и отпусков
+#  • группа: сотрудники пишут «не могу 6, 7 января», «в отпуск с 5 по 20»
+#  • мини-апп: /график — белый график, админ тапами ставит дежурства
+#  • админ-команды: /привязать, /дежурство, /удалить_сотрудника, /все ...
+# ============================================================
+import os, re, json, sqlite3, hmac, hashlib, logging, threading
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
 
 import telebot
 from telebot import types
 
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
-ADMIN_IDS = []
-for x in re.split(r"[,;\s]+", os.environ.get("ADMIN_IDS", "")):
-    if x.strip().isdigit():
-        ADMIN_IDS.append(int(x))
-ADMIN_CODE = os.environ.get("ADMIN_CODE", "")
-MINIAPP_URL = os.environ.get("MINIAPP_URL", "")
-PORT = int(os.environ.get("MINIAPP_PORT", "3000"))
-DB_PATH = os.environ.get("DB_PATH", "schedule.db")
+# ---------------- настройки ----------------
+BOT_TOKEN  = os.environ.get("BOT_TOKEN", "")          # токен берётся из переменных окружения Bothost
+ADMIN_IDS  = [5090193802]                             # <- ваш ID вписан
+ADMIN_CODE = "kmxc2027"                               # код для /админ (заведующая добавляет себя сама)
+PORT       = int(os.environ.get("PORT", "3000"))      # порт мини-аппа
+WEBAPP_URL = os.environ.get("WEBAPP_URL", "")         # адрес мини-аппа (вписывается в панели)
+DB_NAME    = "schedule.db"
 
-bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML")
-
-# ---------- база ----------
-def q(sql, args=()):
-    con = sqlite3.connect(DB_PATH)
-    con.row_factory = sqlite3.Row
-    try:
-        return con.execute(sql, args).fetchall()
-    finally:
-        con.close()
-
-def execq(sql, args=()):
-    con = sqlite3.connect(DB_PATH)
-    try:
-        con.execute(sql, args)
-        con.commit()
-    finally:
-        con.close()
-
-def init_db():
-    execq("CREATE TABLE IF NOT EXISTS staff(id INTEGER PRIMARY KEY AUTOINCREMENT, "
-          "name TEXT UNIQUE NOT NULL, tg_id INTEGER, created_at TEXT)")
-    execq("CREATE TABLE IF NOT EXISTS blocks(id INTEGER PRIMARY KEY AUTOINCREMENT, "
-          "staff_id INTEGER NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'off', "
-          "UNIQUE(staff_id, day))")
-    execq("CREATE TABLE IF NOT EXISTS duties(id INTEGER PRIMARY KEY AUTOINCREMENT, "
-          "staff_id INTEGER NOT NULL, day TEXT NOT NULL, UNIQUE(staff_id, day))")
-    execq("CREATE UNIQUE INDEX IF NOT EXISTS ux_duties ON duties(staff_id, day)")
-    execq("CREATE TABLE IF NOT EXISTS admins(tg_id INTEGER PRIMARY KEY)")
-
+# штатный список отдела (23 человека)
 SEED_STAFF = [
     "Карапетян К.А.", "Баютина О.А.", "Билялов М.Ф.", "Гусаков А.Н.",
     "Евсеев А.В.", "Захарова Т.Д.", "Змысля Н.А.", "Зуев Д.В.",
@@ -56,194 +31,186 @@ SEED_STAFF = [
     "Костин И.С.", "Мишуткин В.В.", "Шаров А.А.",
 ]
 
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("schedule")
+
+# ---------------- база ----------------
+def q(sql, args=(), one=False):
+    con = sqlite3.connect(DB_NAME); con.row_factory = sqlite3.Row
+    cur = con.execute(sql, args); rows = cur.fetchall(); con.close()
+    return (rows[0] if rows else None) if one else rows
+
+def execq(sql, args=()):
+    con = sqlite3.connect(DB_NAME)
+    con.execute(sql, args); con.commit(); con.close()
+
+def init_db():
+    execq("""CREATE TABLE IF NOT EXISTS staff(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT UNIQUE, tg_id INTEGER, created_at TEXT)""")
+    execq("""CREATE TABLE IF NOT EXISTS duties(
+                staff_id INTEGER, day TEXT,
+                UNIQUE(staff_id, day))""")
+    execq("""CREATE TABLE IF NOT EXISTS unavail(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                staff_id INTEGER, day TEXT, kind TEXT, created_at TEXT)""")
+    execq("""CREATE TABLE IF NOT EXISTS admins(tg_id INTEGER UNIQUE, created_at TEXT)""")
+
+def find_staff(name_part):
+    s = (name_part or "").strip().lower()
+    if not s: return []
+    return [dict(r) for r in q("SELECT * FROM staff WHERE lower(name) LIKE ? ORDER BY id", ("%" + s + "%",))]
+
+def staff_by_tg(tg_id):
+    return q("SELECT * FROM staff WHERE tg_id=?", (tg_id,), one=True)
+
+def is_admin(tg_id):
+    return tg_id in ADMIN_IDS or bool(q("SELECT 1 FROM admins WHERE tg_id=?", (tg_id,), one=True))
+
+def esc(t):
+    import html
+    return html.escape(str(t or ""))
+
 def today_iso():
     return date.today().isoformat()
 
-def seed_staff():
-    init_db()
-    n = 0
-    for name in SEED_STAFF:
-        if not q("SELECT 1 FROM staff WHERE lower(name)=lower(?)", (name,)):
-            execq("INSERT INTO staff(name, created_at) VALUES(?,?)", (name, today_iso()))
-            n += 1
-    if n:
-        print("seed_staff: добавлено %d" % n, flush=True)
+# ---------------- парсер дат (русские формулировки) ----------------
+MONTHS = {
+    "января":1,"январе":1,"январь":1,"янв":1,
+    "февраля":2,"феврале":2,"февраль":2,"фев":2,
+    "марта":3,"марте":3,"март":3,"мар":3,
+    "апреля":4,"апреле":4,"апрель":4,"апр":4,
+    "мая":5,"мае":5,"май":5,
+    "июня":6,"июне":6,"июнь":6,"июн":6,
+    "июля":7,"июле":7,"июль":7,"июл":7,
+    "августа":8,"августе":8,"август":8,"авг":8,
+    "сентября":9,"сентябре":9,"сентябрь":9,"сен":9,
+    "октября":10,"октябре":10,"октябрь":10,"окт":10,
+    "ноября":11,"ноябре":11,"ноябрь":11,"ноя":11,"нояб":11,
+    "декабря":12,"декабре":12,"декабрь":12,"дек":12,
+}
 
-# ---------- утилиты ----------
-def esc(s):
-    return html.escape(str(s or ""))
+def _resolve_month(month_names):
+    """Месяц из текста, либо эвристика: числа меньше сегодняшнего — следующий месяц."""
+    if month_names:
+        return max(set(month_names), key=month_names.count)
+    t = date.today()
+    return t.month if True else t.month  # конкретные даты решаются в parse_dates
 
-def is_admin(tg_id):
-    if tg_id in ADMIN_IDS:
-        return True
-    return bool(q("SELECT 1 FROM admins WHERE tg_id=?", (tg_id,)))
+def _year_for(month, year_hint=None):
+    if year_hint is not None:
+        return year_hint
+    t = date.today()
+    if month < t.month:
+        return t.year + 1
+    return t.year
 
-def staff_by_tg(tg_id):
-    rows = q("SELECT * FROM staff WHERE tg_id=?", (tg_id,))
-    return rows[0] if rows else None
+def parse_dates(text, year_hint=None):
+    """Парсит даты из свободного текста. Возвращает (list[date], найденный месяц|None)."""
+    t = text.lower()
+    t = re.sub(r"[\u2010-\u2015]", "-", t)          # разные тире → дефис
+    dates, months_found = [], []
 
-def find_staff(arg):
-    arg = (arg or "").strip().lower()
-    if not arg:
-        return []
-    return q("SELECT * FROM staff WHERE lower(name) LIKE ? ORDER BY id", ("%" + arg + "%",))
+    # 1) явные даты 02.01 / 06.01.2027
+    for d, m, y in re.findall(r"\b(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?\b", t):
+        month = int(m); year = int(y) + 2000 if y and int(y) < 100 else (int(y) if y else _year_for(month, year_hint))
+        months_found.append(month)
+        for day in (int(d),):
+            try: dates.append(date(year, month, day))
+            except ValueError: pass
+
+    # 2) диапазон "с 5 по 20 июля", "5-20 июля", "6-7"
+    for a, b, mon in re.findall(r"\b(?:с\s*)?(\d{1,2})\s*(?:по|—|-)\s*(\d{1,2})\s*(?:([а-яё]+))?\.?", t):
+        month = None; year = None
+        if mon and mon in MONTHS:
+            month = MONTHS[mon]; months_found.append(month)
+        if month:
+            year = _year_for(month, year_hint)
+            for day in range(int(a), int(b) + 1):
+                try: dates.append(date(year, month, day))
+                except ValueError: pass
+
+    # 3) "6 января", "3,6,8 января", "января 6, 7"
+    for pre, mon, body in re.findall(r"([а-яё\d,\s\-]*)?\b([а-яё]+)\s+([\d,\s\-]+)", t):
+        if mon in MONTHS:
+            month = MONTHS[mon]; months_found.append(month)
+            year = _year_for(month, year_hint)
+            for num in re.findall(r"\d{1,2}", body):
+                try: dates.append(date(year, month, int(num)))
+                except ValueError: pass
+
+    # 4) просто числа "6, 7" (без месяца)
+    plain_nums = re.findall(r"(?<![\d.])(\d{1,2})(?![\d.])", re.sub(r"20\d{2}", "", t))
+    if not dates and plain_nums:
+        mth = _resolve_month({})  # без месяца в тексте
+        tm = date.today()
+        # если все числа меньше сегодняшнего дня — считаем следующий месяц
+        month = tm.month if any(int(n) >= tm.day for n in plain_nums) and not any(months_found) else tm.month
+        if all(int(n) < tm.day for n in plain_nums) and not months_found:
+            month = tm.month % 12 + 1
+            year = _year_for(month, year_hint)
+        else:
+            year = _year_for(month, year_hint)
+        for num in plain_nums:
+            try: dates.append(date(year, month, int(num)))
+            except ValueError: pass
+
+    # очистка: уникальные, в разумных пределах (текущий год и +2 года)
+    seen, out = set(), []
+    for d in sorted(dates):
+        if d not in seen and date.today().year - 1 <= d.year <= date.today().year + 2:
+            seen.add(d); out.append(d)
+    return out, (max(set(months_found), key=months_found.count) if months_found else None)
+
+# ---------------- бот ----------------
+bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML")
 
 def cmd_args(m):
-    text = m.text or ""
-    return text.split(" ", 1)[1].strip() if " " in text else ""
+    parts = m.text.split(maxsplit=1)
+    return parts[1].strip() if len(parts) > 1 else ""
 
-def day_key(d):
-    return d.isoformat()
-
-# ---------- парсер дат ----------
-MON = {"январ": 1, "феврал": 2, "март": 3, "апрел": 4, "ма": 5, "июн": 6,
-       "июл": 7, "август": 8, "сентябр": 9, "октябр": 10, "ноябр": 11, "декабр": 12}
-MON_RE = r"(январ[ау]|феврал[ау]|март[ае]|апрел[ау]|ма[йя]|июн[ау]|июл[ау]|август[аеу]?|сентябр[ау]|октябр[ау]|ноябр[ау]|декабр[ау])"
-
-def month_of(stem):
-    for k, v in MON.items():
-        if stem.startswith(k):
-            return v
-    return None
-
-def _mk(y, mo, d):
-    try:
-        return date(y, mo, d)
-    except ValueError:
-        return None
-
-def _fill(res, a, b):
-    if a and b and b >= a:
-        d = a
-        while d <= b:
-            res.add(d)
-            d += timedelta(days=1)
-
-def _collect_days(t):
-    res = set()
-    today = date.today()
-    # 1) явные даты и диапазоны dd.mm(.yyyy)
-    for m in re.finditer(r"(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?\s*(?:-|–|—|по|до)\s*(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?", t):
-        y1 = m.group(3) or m.group(6)
-        y = int(y1) if y1 else year_for(int(m.group(2)))
-        if y1 and int(y1) < 100:
-            y += 2000
-        a = _mk(y, int(m.group(2)), int(m.group(1)))
-        b = _mk(int(m.group(6)) if m.group(6) else y, int(m.group(5)), int(m.group(4)))
-        if m.group(6) and not m.group(3):
-            b = _mk(y, int(m.group(5)), int(m.group(4)))
-        _fill(res, a, b)
-    for m in re.finditer(r"(?<![\d.])(\d{1,2})\.(\d{1,2})(?:\.(\d{4}|\d{2}))?(?![\d.])", t):
-        y = int(m.group(3)) if m.group(3) else year_for(int(m.group(2)))
-        if m.group(3) and len(m.group(3)) == 2:
-            y += 2000
-        d = _mk(y, int(m.group(2)), int(m.group(1)))
-        if d:
-            res.add(d)
-    # 2) "с X по Y <месяц>"
-    for m in re.finditer(r"с\s+(\d{1,2})\s+по\s+(\d{1,2})\s+" + MON_RE, t):
-        mo = month_of(m.group(3))
-        if mo:
-            _fill(res, _mk(year_for(mo), mo, int(m.group(1))), _mk(year_for(mo), mo, int(m.group(2))))
-    # 3) "<число>[-<число>] <месяц>"
-    for m in re.finditer(r"(\d{1,2})(?:\s*(?:-|–|—|по)\s*(\d{1,2}))?\s+" + MON_RE, t):
-        mo = month_of(m.group(3))
-        if mo:
-            y = year_for(mo)
-            a = _mk(y, mo, int(m.group(1)))
-            b = _mk(y, mo, int(m.group(2))) if m.group(2) else a
-            _fill(res, a, b)
-    # 4) "болею до X (числа)"
-    for m in re.finditer(r"до\s+(\d{1,2})\s*(?:числа|число)?", t):
-        n = int(m.group(1))
-        if 1 <= n <= 31:
-            a = today
-            b = _mk(today.year, today.month, n)
-            if not b or b < today:
-                nm = today.month % 12 + 1
-                b = _mk(today.year + (1 if nm == 1 else 0), nm, n)
-            _fill(res, a, b)
-    # 5) голые числа (без месяца и без точек) — ближайший будущий месяц
-    if not res and re.search(r"(?<![\d.])(\d{1,2})(?![\d.])", t):
-        for m in re.finditer(r"(?<![\d.])(\d{1,2})(?![\d.])", t):
-            n = int(m.group(1))
-            if 1 <= n <= 31:
-                d = _mk(today.year, today.month, n)
-                if not d or d < today:
-                    nm = today.month % 12 + 1
-                    d = _mk(today.year + (1 if nm == 1 else 0), nm, n)
-                if d:
-                    res.add(d)
-    return sorted(res)
-
-def fmt_days(days):
-    if not days:
-        return ""
-    groups = []
-    for d in days:
-        if groups and (d - groups[-1][-1]).days == 1:
-            groups[-1].append(d)
-        else:
-            groups.append([d])
-    parts = []
-    for g in groups:
-        if len(g) == 1:
-            parts.append(g[0].strftime("%d.%m.%Y"))
-        else:
-            parts.append("%s–%s" % (g[0].strftime("%d.%m"), g[-1].strftime("%d.%m.%Y")))
-    return ", ".join(parts) + " (%d дн.)" % len(days)
-
-WISH_RE = re.compile(r"не могу|не смогу|не став|не назнач|не план|меня не будет|"
-                     r"не хочу дежур|не будет\w* дежур|уберите|болею|отпуск|в отпуске")
-VAC_RE = re.compile(r"отпуск|в отпуске")
-
-def parse_wishes(text):
-    t = (text or "").lower().replace("ё", "е")
-    if not WISH_RE.search(t):
-        return None
-    kind = "vacation" if VAC_RE.search(t) else "off"
-    days = _collect_days(t)
-    if not days:
-        return None
-    return kind, days, fmt_days(days)
-
-# ---------- пользователи ----------
-def staff_for(m):
-    st = staff_by_tg(m.from_user.id)
-    if st:
-        return st
-    name = " ".join(x for x in [m.from_user.first_name, m.from_user.last_name] if x).strip()
-    if not name:
-        name = "@" + (m.from_user.username or str(m.from_user.id))
-    execq("INSERT INTO staff(name, created_at) VALUES(?,?)", (name, today_iso()))
-    return q("SELECT * FROM staff WHERE name=?", (name,))[0]
-
-PENDING = {}
-
-HELP_TEXT = ("📅 <b>График дежурств ОАиР</b>\n\n"
-             "Просто напишите текстом: «не могу 12–15 января», «в отпуск с 5 по 20 июля», "
-             "«болею до 20 числа» — бот предложит записать это в график.\n\n"
-             "Команды:\n"
-             "/я Фамилия — привязать аккаунт к строке графика\n"
-             "/немогу даты — отметить «не могу»\n"
-             "/могу даты — снять своё «не могу»\n"
-             "/отпуск даты — записать отпуск\n"
-             "/отменить_отпуск — отменить свой отпуск\n"
-             "/мои — мои записи\n"
-             "/график — открыть мини-апп\n"
-             "/все — сводка по всем (админ)\n"
-             "Ещё: /сотрудники, /id, /help")
+def confirm_keyboard(cb_data):
+    kb = types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton("✗ Отменить", callback_data=cb_data))
+    return kb
 
 @bot.message_handler(commands=["start", "help"])
 def cmd_help(m):
-    bot.reply_to(m, HELP_TEXT)
+    bot.send_message(m.chat.id,
+        "📅 <b>График дежурств ОАиР КМХЦ</b>\n\n"
+        "Пишите обычными словами (в группе или мне в личку):\n"
+        "• <code>не могу 6, 7 января</code> — дни, когда не сможете дежурить\n"
+        "• <code>не ставить дежурства 2 января</code>\n"
+        "• <code>в отпуск с 5 по 20 июля</code>\n"
+        "• <code>могу 6 января</code> — снять запрет на эти дни\n\n"
+        "Команды:\n"
+        "<code>/я Фамилия</code> — привязать себя к строке графика (один раз)\n"
+        "<code>/график</code> — открыть график в мини-аппе\n"
+        "<code>/немогу даты</code>, <code>/отпуск с … по …</code> — то же самое командой\n"
+        "<code>/все</code> — сводка по всем\n"
+        "<code>/id</code> — ваш Telegram ID\n\n"
+        "<i>Админам:</i>\n"
+        "<code>/дежурство Фамилия 03.01-08.01</code>\n"
+        "<code>/привязать Фамилия</code> (reply на сообщение человека)\n"
+        "<code>/удалить_сотрудника Имя</code>, <code>/удалить_немогу Имя даты</code>\n"
+        "<code>/админ КОД</code> — стать админом")
 
 @bot.message_handler(commands=["id"])
 def cmd_id(m):
     bot.reply_to(m, "Ваш Telegram ID: <code>%d</code>" % m.from_user.id)
 
+@bot.message_handler(commands=["админ"])
+def cmd_admin(m):
+    arg = cmd_args(m)
+    if arg == ADMIN_CODE:
+        execq("INSERT OR IGNORE INTO admins(tg_id, created_at) VALUES(?,?)", (m.from_user.id, today_iso()))
+        bot.reply_to(m, "✅ Теперь вы админ графика.")
+    else:
+        bot.reply_to(m, "Код не подошёл. Спросите действующий код у администратора.")
+
 @bot.message_handler(commands=["я"])
 def cmd_link_me(m):
+    """Привязка своего аккаунта к фамилии из штатного списка."""
     arg = cmd_args(m)
     rows = find_staff(arg) if arg else []
     if len(rows) != 1:
@@ -263,293 +230,132 @@ def cmd_link_me(m):
     execq("UPDATE staff SET tg_id=? WHERE id=?", (m.from_user.id, r["id"]))
     bot.reply_to(m, "✅ Теперь вы в графике как <b>%s</b>." % esc(r["name"]))
 
-@bot.message_handler(commands=["немогу"])
+@bot.message_handler(commands=["немогу", "не_могу"])
 def cmd_nemogu(m):
-    st = staff_for(m)
-    days = _collect_days((cmd_args(m) or "").lower())
-    if not days:
-        bot.reply_to(m, "Не понял даты. Пример: <code>/немогу 12.01-15.01</code>")
-        return
-    for d in days:
-        execq("INSERT OR IGNORE INTO blocks(staff_id, day, kind) VALUES(?,?,'off')", (st["id"], day_key(d)))
-    bot.reply_to(m, "✅ <b>%s</b>: не может дежурить %s" % (esc(st["name"]), esc(fmt_days(days))))
-
-@bot.message_handler(commands=["могу"])
-def cmd_mogu(m):
-    st = staff_for(m)
-    days = _collect_days((cmd_args(m) or "").lower())
-    if not days:
-        bot.reply_to(m, "Укажите даты: <code>/могу 6 января</code>")
-        return
-    n = 0
-    for d in days:
-        if q("SELECT 1 FROM blocks WHERE staff_id=? AND day=? AND kind='off'", (st["id"], day_key(d))):
-            execq("DELETE FROM blocks WHERE staff_id=? AND day=? AND kind='off'", (st["id"], day_key(d)))
-            n += 1
-    bot.reply_to(m, "✅ <b>%s</b>: снято «не могу» на %s (%d дн.)" % (esc(st["name"]), esc(fmt_days(days)), n))
+    handle_unavail(m, "busy")
 
 @bot.message_handler(commands=["отпуск"])
 def cmd_otpusk(m):
-    st = staff_for(m)
-    days = _collect_days((cmd_args(m) or "").lower())
-    if not days:
-        bot.reply_to(m, "Укажите даты: <code>/отпуск 01.07-20.07</code>")
-        return
-    for d in days:
-        execq("INSERT OR IGNORE INTO blocks(staff_id, day, kind) VALUES(?,?,'vac')", (st["id"], day_key(d)))
-    bot.reply_to(m, "✅ <b>%s</b>: отпуск %s" % (esc(st["name"]), esc(fmt_days(days))))
+    handle_unavail(m, "vac")
 
-@bot.message_handler(commands=["отменить_отпуск"])
-def cmd_cancel_vac(m):
-    st = staff_for(m)
-    days = _collect_days((cmd_args(m) or "").lower())
-    if days:
-        n = 0
-        for d in days:
-            if q("SELECT 1 FROM blocks WHERE staff_id=? AND day=? AND kind='vac'", (st["id"], day_key(d))):
-                execq("DELETE FROM blocks WHERE staff_id=? AND day=? AND kind='vac'", (st["id"], day_key(d)))
-                n += 1
-        bot.reply_to(m, "✅ <b>%s</b>: отпуск снят (%d дн.)" % (esc(st["name"]), n))
-    else:
-        n = q("SELECT COUNT(*) c FROM blocks WHERE staff_id=? AND kind='vac' AND day>=?", (st["id"], today_iso()))[0]["c"]
-        execq("DELETE FROM blocks WHERE staff_id=? AND kind='vac' AND day>=?", (st["id"], today_iso()))
-        bot.reply_to(m, "✅ <b>%s</b>: будущий отпуск отменён (%d дн.)" % (esc(st["name"]), n))
+def handle_unavail(m, kind):
+    person = staff_by_tg(m.from_user.id)
+    if not person:
+        bot.reply_to(m, "Сначала привяжите себя: <code>/я Фамилия</code>")
+        return
+    dates, _ = parse_dates(m.text)
+    if not dates:
+        bot.reply_to(m, "Не понял даты. Пример: <code>не могу 6, 7 января</code> или <code>в отпуск с 5 по 20 июля</code>")
+        return
+    word = "не может" if kind == "busy" else "отпуск"
+    added = 0
+    for d in dates:
+        if not q("SELECT 1 FROM duties WHERE staff_id=? AND day=?", (person["id"], d.isoformat()), one=True):
+            execq("INSERT INTO unavail(staff_id, day, kind, created_at) VALUES(?,?,?,?)",
+                  (person["id"], d.isoformat(), kind, today_iso()))
+            added += 1
+    d0, d1 = min(dates), max(dates)
+    n = (d1 - d0).days + 1 if len(dates) > 1 else 1
+    txt = "✅ %s: %s на %s%s (%d дн.)" % (
+        esc(person["name"]), word,
+        d0.strftime("%d.%m.%Y") if d0 == d1 else "%s–%s" % (d0.strftime("%d.%m"), d1.strftime("%d.%m.%Y")),
+        "" if d0 == d1 else "", len(dates))
+    bot.reply_to(m, txt, reply_markup=confirm_keyboard("cancel:%s:%d:%s:%s" % (kind, person["id"], d0.isoformat(), d1.isoformat())))
 
-@bot.message_handler(commands=["мои"])
-def cmd_moi(m):
-    st = staff_for(m)
-    off = q("SELECT day FROM blocks WHERE staff_id=? AND kind='off' ORDER BY day", (st["id"],))
-    vac = q("SELECT day FROM blocks WHERE staff_id=? AND kind='vac' ORDER BY day", (st["id"],))
-    dut = q("SELECT day FROM duties WHERE staff_id=? AND day>=? ORDER BY day", (st["id"], today_iso()))
-    lines = ["<b>%s</b>" % esc(st["name"])]
-    lines.append("Не может: %s" % (esc(", ".join(r["day"]) if off else "нет")))
-    lines.append("Отпуск: %s" % (esc(", ".join(r["day"]) if vac else "нет")))
-    lines.append("Дежурства: %s" % (esc(", ".join(r["day"]) if dut else "нет")))
-    bot.reply_to(m, "\n".join(lines))
-
-@bot.message_handler(commands=["график"])
-def cmd_graph(m):
-    if not MINIAPP_URL:
-        bot.reply_to(m, "Не задан адрес мини-аппа (переменная MINIAPP_URL).")
+@bot.callback_query_handler(func=lambda c: c.data.startswith("cancel:"))
+def cb_cancel(c):
+    _, kind, sid, d0, d1 = c.data.split(":")
+    person = staff_by_tg(c.from_user.id)
+    if not person or int(sid) != person["id"]:
+        bot.answer_callback_query(c.id, "Чужую запись отменить нельзя.")
         return
-    kb = types.InlineKeyboardMarkup()
-    kb.add(types.InlineKeyboardButton("📅 Открыть график", web_app=types.WebAppInfo(url=MINIAPP_URL)))
-    bot.reply_to(m, "График дежурств и отпусков:", reply_markup=kb)
-
-# ---------- свободный текст: распознавание пожеланий ----------
-@bot.message_handler(func=lambda m: True, content_types=["text"])
-def on_text(m):
-    if m.from_user and m.from_user.is_bot:
-        return
-    text = m.text or ""
-    if text.startswith("/"):
-        return
-    w = parse_wishes(text)
-    if not w:
-        return
-    kind, days, desc = w
-    st = staff_for(m)
-    PENDING[(m.chat.id, m.from_user.id)] = (kind, days, st["id"], m.from_user.id)
-    kb = types.InlineKeyboardMarkup()
-    kb.row(types.InlineKeyboardButton("✅ Запомнить", callback_data="cfm_y"),
-           types.InlineKeyboardButton("✗ Нет", callback_data="cfm_n"))
-    what = "в отпуске" if kind == "vacation" else "не может дежурить"
-    bot.reply_to(m, "📝 <b>%s</b>: %s %s.\nЗаписать в график?" % (esc(st["name"]), what, esc(desc)), reply_markup=kb)
-
-@bot.callback_query_handler(func=lambda c: c.data in ("cfm_y", "cfm_n"))
-def on_confirm(c):
-    key = (c.message.chat.id, c.from_user.id)
-    p = PENDING.get(key) or next((v for k, v in PENDING.items() if k[0] == c.message.chat.id and v[3] == c.from_user.id), None)
-    if not p:
-        bot.answer_callback_query(c.id, "Запись устарела")
-        return
-    if c.from_user.id != p[3] and not is_admin(c.from_user.id):
-        bot.answer_callback_query(c.id, "Подтвердить может автор или админ")
-        return
-    PENDING.pop(key, None)
-    if c.data == "cfm_n":
-        bot.answer_callback_query(c.id, "Не записал")
-        return
-    kind, days, sid, _ = p
-    ksave = "off" if kind == "off" else "vac"
-    for d in days:
-        execq("INSERT OR IGNORE INTO blocks(staff_id, day, kind) VALUES(?,?,?)", (sid, day_key(d), ksave))
-    name = q("SELECT name FROM staff WHERE id=?", (sid,))[0]["name"]
-    what = "отпуск" if kind == "vacation" else "не может дежурить"
+    execq("DELETE FROM unavail WHERE staff_id=? AND day BETWEEN ? AND ? AND kind=?", (sid, d0, d1, kind))
+    bot.answer_callback_query(c.id, "Отменено")
     try:
-        bot.edit_message_text("✅ <b>%s</b>: %s %s — записано." % (esc(name), what, esc(fmt_days(days))),
-                              c.message.chat.id, c.message.message_id)
+        bot.edit_message_text("↩️ Отметка отменена.", c.message.chat.id, c.message.message_id)
     except Exception:
         pass
-    bot.answer_callback_query(c.id, "Готово")
 
-# ---------- админ ----------
-def need_admin(m):
-    if not is_admin(m.from_user.id):
-        bot.reply_to(m, "Только для админов.")
-        return False
-    return True
+@bot.message_handler(commands=["могу"])
+def cmd_mogu(m):
+    person = staff_by_tg(m.from_user.id)
+    if not person:
+        bot.reply_to(m, "Сначала привяжите себя: <code>/я Фамилия</code>")
+        return
+    dates, _ = parse_dates(m.text)
+    if not dates:
+        bot.reply_to(m, "Укажите даты: <code>могу 6 января</code>")
+        return
+    removed = 0
+    for d in dates:
+        cur = q("SELECT id FROM unavail WHERE staff_id=? AND day=? AND kind='busy'", (person["id"], d.isoformat()), one=True)
+        if cur:
+            execq("DELETE FROM unavail WHERE id=?", (cur["id"],)); removed += 1
+    if removed:
+        bot.reply_to(m, "✅ %s: снято «не могу» на %s (%d дн.)" % (esc(person["name"]), ", ".join(d.strftime("%d.%m.%Y") for d in dates), removed))
+    else:
+        bot.reply_to(m, "На эти дни запретов и не было. Назначить дежурство может админ — тапом в графике: /график")
 
-@bot.message_handler(commands=["сотрудники"])
-def cmd_staff(m):
-    rows = q("SELECT name, tg_id FROM staff ORDER BY id")
-    lines = ["<b>Сотрудники (%d)</b>" % len(rows)]
-    for r in rows:
-        lines.append("• %s%s" % (esc(r["name"]), " ✓" if r["tg_id"] else ""))
-    bot.reply_to(m, "\n".join(lines))
+@bot.message_handler(commands=["график"])
+def cmd_schedule(m):
+    if WEBAPP_URL:
+        kb = types.InlineKeyboardMarkup()
+        kb.add(types.InlineKeyboardButton("📅 Открыть график", web_app=types.WebAppInfo(url=WEBAPP_URL)))
+        bot.send_message(m.chat.id, "График дежурств:", reply_markup=kb)
+    else:
+        bot.send_message(m.chat.id, "Мини-апп ещё не настроен: в переменные окружения Bothost добавьте WEBAPP_URL.")
 
 @bot.message_handler(commands=["все"])
 def cmd_all(m):
-    if not need_admin(m):
-        return
-    rows = q("SELECT id, name FROM staff ORDER BY id")
-    lines = ["<b>Сводка по всем</b>"]
+    rows = q("""SELECT s.name,
+                (SELECT group_concat(substr(day,9,2), ', ') FROM duties d WHERE d.staff_id=s.id) AS duties,
+                (SELECT group_concat(substr(day,9,2) || (CASE kind WHEN 'vac' THEN ' (отпуск)' ELSE '' END), ', ')
+                   FROM unavail u WHERE u.staff_id=s.id) AS busy
+                FROM staff s ORDER BY s.id""")
+    lines = ["📊 <b>Сводка</b>"]
     for r in rows:
-        off = [x["day"] for x in q("SELECT day FROM blocks WHERE staff_id=? AND kind='off' ORDER BY day", (r["id"],))]
-        vac = [x["day"] for x in q("SELECT day FROM blocks WHERE staff_id=? AND kind='vac' ORDER BY day", (r["id"],))]
-        dut = [x["day"] for x in q("SELECT day FROM duties WHERE staff_id=? ORDER BY day", (r["id"],))]
-        lines.append("• <b>%s</b>: не может %d, отпуск %d, дежурств %d" % (esc(r["name"]), len(off), len(vac), len(dut)))
-    bot.reply_to(m, "\n".join(lines))
+        line = "• %s" % esc(r["name"])
+        if r["duties"]: line += " — дежурства: %s" % r["duties"]
+        if r["busy"]:   line += " — не может: %s" % r["busy"]
+        lines.append(line)
+    bot.send_message(m.chat.id, "\n".join(lines[:60]) if len(lines) > 1 else "Пока ничего не отмечено.")
 
+# ---------- админские ----------
 @bot.message_handler(commands=["дежурство"])
 def cmd_duty(m):
-    if not need_admin(m):
-        return
+    if not is_admin(m.from_user.id):
+        bot.reply_to(m, "Только для админов."); return
     arg = cmd_args(m)
-    mm = re.match(r"^(.*?)\s*(\d.*)$", arg, re.S)
-    name_part, dates_part = (mm.group(1), mm.group(2)) if mm else (arg, "")
-    rows = find_staff(name_part)
+    mm = re.match(r"(.+?)\s+(.+)", arg)
+    if not mm:
+        bot.reply_to(m, "Пример: <code>/дежурство Обухов 03.01-08.01</code>"); return
+    rows = [r for r in find_staff(mm.group(1)) if len(find_staff(mm.group(1))) == 1] or find_staff(mm.group(1))
     if len(rows) != 1:
-        bot.reply_to(m, "Уточните фамилию: <code>/дежурство Обухов 20.01-25.01</code>")
+        bot.reply_to(m, "Укажите одну фамилию: <code>/дежурство Обухов 03.01-08.01</code>"); return
+    person = rows[0]
+    dates, _ = parse_dates(mm.group(2))
+    if not dates:
+        bot.reply_to(m, "Не понял даты. Пример: <code>/дежурство Обухов 03.01-08.01</code>"); return
+    conflicts = []
+    for d in dates:
+        u = q("SELECT kind FROM unavail WHERE staff_id=? AND day=?", (person["id"], d.isoformat()), one=True)
+        if u: conflicts.append("%s (%s)" % (d.strftime("%d.%m"), "отпуск" if u["kind"] == "vac" else "не может"))
+    if conflicts:
+        bot.reply_to(m, "У <b>%s</b> на эти дни запреты: %s. Сначала уберите их — тапом в графике или /удалить_немогу." % (esc(person["name"]), ", ".join(conflicts)))
         return
-    days = _collect_days(dates_part.lower())
-    if not days:
-        bot.reply_to(m, "Укажите даты: <code>/дежурство Обухов 20.01-25.01</code>")
-        return
-    for d in days:
-        execq("INSERT OR IGNORE INTO duties(staff_id, day) VALUES(?,?)", (rows[0]["id"], day_key(d)))
-    bot.reply_to(m, "✅ <b>%s</b>: дежурство %s" % (esc(rows[0]["name"]), esc(fmt_days(days))))
-
-@bot.message_handler(commands=["снять_дежурство"])
-def cmd_unduty(m):
-    if not need_admin(m):
-        return
-    arg = cmd_args(m)
-    mm = re.match(r"^(.*?)\s*(\d.*)$", arg, re.S)
-    name_part, dates_part = (mm.group(1), mm.group(2)) if mm else (arg, "")
-    rows = find_staff(name_part)
-    if len(rows) != 1:
-        bot.reply_to(m, "Уточните фамилию: <code>/снять_дежурство Обухов 20.01</code>")
-        return
-    days = _collect_days(dates_part.lower()) if dates_part else []
-    if days:
-        n = 0
-        for d in days:
-            if q("SELECT 1 FROM duties WHERE staff_id=? AND day=?", (rows[0]["id"], day_key(d))):
-                execq("DELETE FROM duties WHERE staff_id=? AND day=?", (rows[0]["id"], day_key(d)))
-                n += 1
-        bot.reply_to(m, "✅ <b>%s</b>: снято дежурств — %d" % (esc(rows[0]["name"]), n))
-    else:
-        n = q("SELECT COUNT(*) c FROM duties WHERE staff_id=? AND day>=?", (rows[0]["id"], today_iso()))[0]["c"]
-        execq("DELETE FROM duties WHERE staff_id=? AND day>=?", (rows[0]["id"], today_iso()))
-        bot.reply_to(m, "✅ <b>%s</b>: сняты все будущие дежурства (%d)" % (esc(rows[0]["name"]), n))
-
-@bot.message_handler(commands=["удалить_немогу"])
-def cmd_del_off(m):
-    if not need_admin(m):
-        return
-    arg = cmd_args(m)
-    mm = re.match(r"^(.*?)\s*(\d.*)$", arg, re.S)
-    name_part, dates_part = (mm.group(1), mm.group(2)) if mm else (arg, "")
-    rows = find_staff(name_part)
-    if len(rows) != 1:
-        bot.reply_to(m, "Уточните фамилию: <code>/удалить_немогу Валерий 02.01, 06.01</code>")
-        return
-    if dates_part:
-        days = _collect_days(dates_part.lower())
-        n = 0
-        for d in days:
-            if q("SELECT 1 FROM blocks WHERE staff_id=? AND day=? AND kind='off'", (rows[0]["id"], day_key(d))):
-                execq("DELETE FROM blocks WHERE staff_id=? AND day=? AND kind='off'", (rows[0]["id"], day_key(d)))
-                n += 1
-        bot.reply_to(m, "✅ Удалено «не могу» у <b>%s</b>: %d" % (esc(rows[0]["name"]), n))
-    else:
-        n = q("SELECT COUNT(*) c FROM blocks WHERE staff_id=? AND kind='off'", (rows[0]["id"],))[0]["c"]
-        execq("DELETE FROM blocks WHERE staff_id=? AND kind='off'", (rows[0]["id"],))
-        bot.reply_to(m, "✅ Удалены все «не могу» у <b>%s</b> (%d)" % (esc(rows[0]["name"]), n))
-
-@bot.message_handler(commands=["удалить_отпуск"])
-def cmd_del_vac(m):
-    if not need_admin(m):
-        return
-    arg = cmd_args(m)
-    mm = re.match(r"^(.*?)\s*(\d.*)$", arg, re.S)
-    name_part, dates_part = (mm.group(1), mm.group(2)) if mm else (arg, "")
-    rows = find_staff(name_part)
-    if len(rows) != 1:
-        bot.reply_to(m, "Уточните фамилию: <code>/удалить_отпуск Иванов</code>")
-        return
-    if dates_part:
-        days = _collect_days(dates_part.lower())
-        n = 0
-        for d in days:
-            if q("SELECT 1 FROM blocks WHERE staff_id=? AND day=? AND kind='vac'", (rows[0]["id"], day_key(d))):
-                execq("DELETE FROM blocks WHERE staff_id=? AND day=? AND kind='vac'", (rows[0]["id"], day_key(d)))
-                n += 1
-        bot.reply_to(m, "✅ Удалено дней отпуска у <b>%s</b>: %d" % (esc(rows[0]["name"]), n))
-    else:
-        n = q("SELECT COUNT(*) c FROM blocks WHERE staff_id=? AND kind='vac'", (rows[0]["id"],))[0]["c"]
-        execq("DELETE FROM blocks WHERE staff_id=? AND kind='vac'", (rows[0]["id"],))
-        bot.reply_to(m, "✅ Удалён отпуск <b>%s</b> (%d дн.)" % (esc(rows[0]["name"]), n))
-
-@bot.message_handler(commands=["имя"])
-def cmd_rename(m):
-    if not need_admin(m):
-        return
-    parts = cmd_args(m).split("=", 1)
-    if len(parts) != 2:
-        bot.reply_to(m, "Формат: <code>/имя Валя = Валентина Петрова</code>")
-        return
-    rows = find_staff(parts[0])
-    if len(rows) != 1:
-        bot.reply_to(m, "Уточните, кого переименовать.")
-        return
-    new = parts[1].strip()
-    if not new:
-        bot.reply_to(m, "Пустое имя нельзя.")
-        return
-    execq("UPDATE staff SET name=? WHERE id=?", (new, rows[0]["id"]))
-    bot.reply_to(m, "✅ Теперь это <b>%s</b>." % esc(new))
-
-@bot.message_handler(commands=["удалить_сотрудника"])
-def cmd_del_staff(m):
-    if not need_admin(m):
-        return
-    rows = find_staff(cmd_args(m))
-    if len(rows) != 1:
-        bot.reply_to(m, "Уточните фамилию: <code>/удалить_сотрудника Валерий Обухов</code>")
-        return
-    r = rows[0]
-    execq("DELETE FROM blocks WHERE staff_id=?", (r["id"],))
-    execq("DELETE FROM duties WHERE staff_id=?", (r["id"],))
-    execq("DELETE FROM staff WHERE id=?", (r["id"],))
-    bot.reply_to(m, "✅ Удалён: <b>%s</b> (вместе с его записями)." % esc(r["name"]))
-
-@bot.message_handler(commands=["админ"])
-def cmd_admin(m):
-    code = cmd_args(m).strip()
-    if ADMIN_CODE and code == ADMIN_CODE:
-        execq("INSERT OR IGNORE INTO admins(tg_id) VALUES(?)", (m.from_user.id,))
-        bot.reply_to(m, "✅ Вы теперь админ.")
-    else:
-        bot.reply_to(m, "Неверный код.")
+    for d in dates:
+        execq("INSERT OR IGNORE INTO duties(staff_id, day) VALUES(?,?)", (person["id"], d.isoformat()))
+    bot.reply_to(m, "✅ %s: дежурство на %s (%d дн.)" % (esc(person["name"]),
+        min(dates).strftime("%d.%m.%Y") if len(dates) == 1 else "%s–%s" % (min(dates).strftime("%d.%m"), max(dates).strftime("%d.%m.%Y")),
+        len(dates)))
 
 @bot.message_handler(commands=["привязать"])
 def cmd_link_other(m):
-    if not need_admin(m):
-        return
+    """Админ: reply на сообщение человека: /привязать Обухов"""
+    if not is_admin(m.from_user.id):
+        bot.reply_to(m, "Только для админов."); return
     if not m.reply_to_message:
-        bot.reply_to(m, "Ответьте этой командой на сообщение человека в группе: /привязать Фамилия")
+        bot.reply_to(m, "Ответьте этой командой на сообщение человека в группе: <code>/привязать Фамилия</code>")
         return
     arg = cmd_args(m)
     rows = find_staff(arg) if arg else []
@@ -559,142 +365,176 @@ def cmd_link_other(m):
     target = m.reply_to_message.from_user
     r = rows[0]
     if r["tg_id"] == target.id:
-        bot.reply_to(m, "Уже привязан: <b>%s</b>" % esc(r["name"]))
-        return
+        bot.reply_to(m, "Уже привязан: <b>%s</b>" % esc(r["name"])); return
     if r["tg_id"]:
-        bot.reply_to(m, "Имя «%s» уже занято другим аккаунтом." % esc(r["name"]))
-        return
+        bot.reply_to(m, "Имя «%s» уже занято другим аккаунтом." % esc(r["name"])); return
     old = staff_by_tg(target.id)
     if old:
         execq("UPDATE staff SET name=? WHERE id=?", (r["name"], old["id"]))
-        bot.reply_to(m, "✅ Аккаунт %s теперь записан как <b>%s</b> (строка переименована)."
-                        % (esc(target.first_name or ""), esc(r["name"])))
+        bot.reply_to(m, "✅ Аккаунт %s теперь записан как <b>%s</b> (строка переименована, записи сохранены)." % (esc(target.first_name or ""), esc(r["name"])))
     else:
         execq("UPDATE staff SET tg_id=? WHERE id=?", (target.id, r["id"]))
         bot.reply_to(m, "✅ Привязан: <b>%s</b> → %s" % (esc(r["name"]), esc(target.first_name or "")))
 
-# ---------- веб: мини-апп ----------
+@bot.message_handler(commands=["удалить_сотрудника"])
+def cmd_del_staff(m):
+    if not is_admin(m.from_user.id):
+        bot.reply_to(m, "Только для админов."); return
+    arg = cmd_args(m)
+    rows = find_staff(arg) if arg else []
+    if len(rows) != 1:
+        bot.reply_to(m, "Укажите одну фамилию: <code>/удалить_сотрудника Валерий Обухов</code>"); return
+    execq("DELETE FROM staff WHERE id=?", (rows[0]["id"],))
+    bot.reply_to(m, "🗑 Строка «%s» удалена." % esc(rows[0]["name"]))
+
+@bot.message_handler(commands=["удалить_немогу"])
+def cmd_del_unavail(m):
+    if not is_admin(m.from_user.id):
+        bot.reply_to(m, "Только для админов."); return
+    arg = cmd_args(m)
+    mm = re.match(r"(.+?)\s+(.+)", arg)
+    if not mm:
+        bot.reply_to(m, "Пример: <code>/удалить_немогу Обухов 02.01, 06.01, 07.01</code>"); return
+    rows = find_staff(mm.group(1))
+    if len(rows) != 1:
+        bot.reply_to(m, "Укажите одну фамилию."); return
+    dates, _ = parse_dates(mm.group(2))
+    if not dates:
+        bot.reply_to(m, "Не понял даты."); return
+    removed = 0
+    for d in dates:
+        cur = q("SELECT id FROM unavail WHERE staff_id=? AND day=?", (rows[0]["id"], d.isoformat()), one=True)
+        if cur:
+            execq("DELETE FROM unavail WHERE id=?", (cur["id"],)); removed += 1
+    bot.reply_to(m, "🗑 У «%s» убрано записей: %d." % (esc(rows[0]["name"]), removed))
+
+@bot.message_handler(content_types=["text"])
+def cmd_text(m):
+    t = m.text.strip().lower()
+    if re.match(r"^(не ставить|не могу|немогу|не_могу)", t):
+        handle_unavail(m, "busy")
+    elif re.match(r"^могу\b", t):
+        cmd_mogu(m)
+    elif "отпуск" in t:
+        handle_unavail(m, "vac")
+    # иначе — молчим: это просто общение в группе
+
+# ---------------- мини-апп (веб-сервер) ----------------
 def validate_init_data(init_data):
-    if not init_data or not BOT_TOKEN:
-        return None
-    fields = dict(p.split("=", 1) for p in init_data.split("&") if "=" in p)
-    dcs = "\n".join(sorted(p for p in init_data.split("&") if not p.startswith("hash=")))
-    secret = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
-    calc = hmac.new(secret, dcs.encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(calc, fields.get("hash", "")):
-        return None
+    """Проверка подписи Telegram WebApp initData. Возвращает dict пользователя или None."""
     try:
-        return json.loads(urllib.parse.unquote(fields.get("user", "{}")))
+        pairs = dict(p.split("=", 1) for p in init_data.split("&"))
+        h = pairs.pop("hash", None)
+        if not h: return None
+        data_check = "\n".join("%s=%s" % (k, pairs[k]) for k in sorted(pairs))
+        secret = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
+        calc = hmac.new(secret, data_check.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(calc, h): return None
+        return json.loads(pairs.get("user", "{}"))
     except Exception:
         return None
 
-def month_data(y, m):
-    days = []
-    d = date(y, m, 1)
-    while d.month == m:
-        days.append({"d": d.day, "w": d.weekday()})
-        d += timedelta(days=1)
-    pref = "%04d-%02d" % (y, m)
-    staff = []
-    for r in q("SELECT id, name FROM staff ORDER BY id"):
-        duty = [x["day"] for x in q("SELECT day FROM duties WHERE staff_id=? AND day LIKE ?", (r["id"], pref + "%"))]
-        off = [x["day"] for x in q("SELECT day FROM blocks WHERE staff_id=? AND kind='off' AND day LIKE ?", (r["id"], pref + "%"))]
-        vac = [x["day"] for x in q("SELECT day FROM blocks WHERE staff_id=? AND kind='vac' AND day LIKE ?", (r["id"], pref + "%"))]
-        staff.append({"id": r["id"], "name": r["name"], "duty": duty, "off": off, "vac": vac})
-    return {"year": y, "month": m, "days": days, "staff": staff}
-
-def load_index_html(data):
-    for p in ("index.html", "miniapp/index.html"):
-        if os.path.exists(p):
-            with open(p, "r", encoding="utf-8") as f:
-                s = f.read()
-            return s.replace("/*__DATA__*/null", json.dumps(data, ensure_ascii=False))
+def find_index_html():
+    for p in ("miniapp/index.html", "index.html"):
+        if os.path.exists(p): return p
     return None
 
+def schedule_json(year, month):
+    staff = [dict(r) for r in q("SELECT id, name, tg_id FROM staff ORDER BY id")]
+    duties = {}
+    for r in q("SELECT staff_id, day FROM duties WHERE day LIKE ?", ("%04d-%02d-%02d" % (year, month, 0),)) if False else \
+             q("SELECT staff_id, day FROM duties"):
+        duties.setdefault(r["staff_id"], []).append(r["day"])
+    unavail = {}
+    for r in q("SELECT staff_id, day, kind FROM unavail"):
+        unavail.setdefault(r["staff_id"], {}).setdefault(r["kind"], []).append(r["day"])
+    admins = [r["tg_id"] for r in q("SELECT tg_id FROM admins")] + ADMIN_IDS
+    return {"year": year, "month": month,
+            "days": [date(year, month, d).isoformat() for d in range(1, __import__("calendar").monthrange(year, month)[1] + 1)],
+            "staff": staff, "duties": duties, "unavail": unavail, "admins": admins}
+
 class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *a):
+    def log_message(self, *a):  # тихие логи
         pass
 
-    def _send(self, code, body, ctype="text/html; charset=utf-8"):
-        if isinstance(body, str):
-            body = body.encode("utf-8")
+    def _send(self, code, body, ctype="application/json; charset=utf-8"):
+        data = body if isinstance(body, bytes) else body.encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(body)
-
-    def _json(self, obj):
-        self._send(200, json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8")
+        self.wfile.write(data)
 
     def do_GET(self):
-        if self.path.startswith("/api/schedule"):
-            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        u = urlparse(self.path)
+        if u.path in ("/", "/index.html", "/miniapp"):
+            p = find_index_html()
+            if p:
+                with open(p, "rb") as f:
+                    self._send(200, f.read(), "text/html; charset=utf-8")
+            else:
+                self._send(200, "Мини-апп: файл index.html не найден в контейнере.", "text/plain; charset=utf-8")
+        elif u.path == "/api/schedule":
+            args = parse_qs(u.query)
             t = date.today()
-            y = int(qs.get("y", [t.year])[0])
-            m = int(qs.get("m", [t.month])[0])
-            try:
-                date(y, m, 1)
-            except ValueError:
-                return self._json({"error": "bad month"})
-            self._json(month_data(y, m))
-            return
-        data = month_data(date.today().year, date.today().month)
-        page = load_index_html(data)
-        if page:
-            self._send(200, page)
+            year = int(args.get("year", [t.year])[0]); month = int(args.get("month", [t.month])[0])
+            self._send(200, json.dumps(schedule_json(year, month), ensure_ascii=False))
         else:
-            self._send(404, "index.html не найден")
+            self._send(404, "404 page not found", "text/plain; charset=utf-8")
 
     def do_POST(self):
-        n = int(self.headers.get("Content-Length", 0) or 0)
+        u = urlparse(self.path)
+        if u.path not in ("/api/duty", "/api/toggle"):
+            self._send(404, "404", "text/plain; charset=utf-8"); return
         try:
-            body = json.loads(self.rfile.read(n) or b"{}")
+            length = int(self.headers.get("Content-Length", 0))
+            body = json.loads(self.rfile.read(length) or b"{}")
         except Exception:
-            body = {}
-        if self.path == "/api/me":
-            user = validate_init_data(body.get("initData", ""))
-            if not user:
-                return self._json({"ok": False, "admin": False})
-            st = staff_by_tg(user.get("id", 0))
-            return self._json({"ok": True, "admin": is_admin(user.get("id", 0)),
-                               "name": st["name"] if st else user.get("first_name", "")})
-        if self.path == "/api/set_duty":
-            user = validate_init_data(body.get("initData", ""))
-            if not user:
-                return self._json({"ok": False, "error": "Откройте график из Telegram"})
-            if not is_admin(user.get("id", 0)):
-                return self._json({"ok": False, "error": "Назначать дежурства может только админ"})
-            sid = int(body.get("staff_id", 0) or 0)
-            day = str(body.get("day", ""))
-            on = bool(body.get("on"))
-            rows = q("SELECT * FROM staff WHERE id=?", (sid,))
-            if not rows or not re.match(r"^\d{4}-\d{2}-\d{2}$", day):
-                return self._json({"ok": False, "error": "Неверные данные"})
-            if on:
-                b = q("SELECT kind FROM blocks WHERE staff_id=? AND day=?", (sid, day))
-                if b:
-                    k = "отпуск" if b[0]["kind"] == "vac" else "«не могу»"
-                    return self._json({"ok": False,
-                                       "error": "У %s на %s отмечено %s — сначала уберите запись (/удалить_немогу)"
-                                                % (rows[0]["name"], day, k)})
-                execq("INSERT OR IGNORE INTO duties(staff_id, day) VALUES(?,?)", (sid, day))
-                return self._json({"ok": True, "on": True})
-            execq("DELETE FROM duties WHERE staff_id=? AND day=?", (sid, day))
-            return self._json({"ok": True, "on": False})
-        self._send(404, '{"ok":false}', "application/json")
+            self._send(400, json.dumps({"error": "bad json"}, ensure_ascii=False)); return
+        init = self.headers.get("X-Telegram-Init-Data") or body.get("initData") or ""
+        user = validate_init_data(init)
+        if not user:
+            self._send(401, json.dumps({"error": "Не удалось подтвердить права (перезагрузите мини-апп)."}, ensure_ascii=False)); return
+        tg_id = user.get("id")
+        if not is_admin(tg_id):
+            self._send(403, json.dumps({"error": "Назначать дежурства может только админ."}, ensure_ascii=False)); return
+        try:
+            staff_id = int(body.get("staff_id") or body.get("staffId"))
+            day = str(body.get("day"))
+            datetime.strptime(day, "%Y-%m-%d")
+        except Exception:
+            self._send(400, json.dumps({"error": "Неверные данные."}, ensure_ascii=False)); return
+        u_row = q("SELECT kind FROM unavail WHERE staff_id=? AND day=?", (staff_id, day), one=True)
+        if u_row:
+            self._send(409, json.dumps({"error": "На этот день уже стоит «%s». Сначала уберите запись." %
+                                        ("отпуск" if u_row["kind"] == "vac" else "не может")}, ensure_ascii=False)); return
+        if q("SELECT 1 FROM duties WHERE staff_id=? AND day=?", (staff_id, day), one=True):
+            execq("DELETE FROM duties WHERE staff_id=? AND day=?", (staff_id, day))
+            self._send(200, json.dumps({"ok": True, "duty": False}, ensure_ascii=False))
+        else:
+            execq("INSERT OR IGNORE INTO duties(staff_id, day) VALUES(?,?)", (staff_id, day))
+            self._send(200, json.dumps({"ok": True, "duty": True}, ensure_ascii=False))
 
-def run_web():
+def start_web():
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
-    print("miniapp: раздаю график на порту %d" % PORT, flush=True)
+    log.info("miniapp: раздаю график на порту %d", PORT)
     srv.serve_forever()
 
-def main():
+# ---------------- наполнение базы ----------------
+def seed_staff():
+    """Добавляет сотрудников из штатного списка, если их ещё нет."""
     init_db()
-    seed_staff()
-    threading.Thread(target=run_web, daemon=True).start()
-    print("bot: запущен", flush=True)
-    bot.infinity_polling(skip_pending=True, timeout=30)
+    for name in SEED_STAFF:
+        if not q("SELECT 1 FROM staff WHERE lower(name)=lower(?)", (name,)):
+            execq("INSERT INTO staff(name, created_at) VALUES(?,?)", (name, today_iso()))
+    for aid in ADMIN_IDS:
+        execq("INSERT OR IGNORE INTO admins(tg_id, created_at) VALUES(?,?)", (aid, today_iso()))
+
+def main():
+    seed_staff()          # вызывается уже после всех определений — порядок важен
+    threading.Thread(target=start_web, daemon=True).start()
+    log.info("bot: запущен")
+    bot.infinity_polling(skip_pending=True, timeout=90)
 
 if __name__ == "__main__":
     main()
