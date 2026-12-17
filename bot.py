@@ -1,3 +1,4 @@
+
 # -*- coding: utf-8 -*-
 """
 Бот «График дежурств»: собирает пожелания по дежурствам и отпуска из рабочей
@@ -8,7 +9,7 @@
 Переменные окружения:
   BOT_TOKEN    — токен бота от BotFather (обязательно)
   MINIAPP_URL  — публичный адрес мини-аппа, напр. https://ваш-адрес-bothost/ (для кнопки «График»)
-  MINIAPP_PORT — порт раздачи статики (по умолчанию 5000)
+  MINIAPP_PORT — порт раздачи статики (по умолчанию 3000)
   ADMIN_IDS    — Telegram ID админов через запятую (необязательно)
   ADMIN_CODE   — код для команды «/админ <код>» (необязательно)
   DATA_DIR     — каталог базы (по умолчанию /app/data на Bothost, иначе ./data)
@@ -48,7 +49,7 @@ if os.path.isdir("/app/data"):
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "duty_bot.db"
 BASE_DIR = Path(__file__).resolve().parent
-MINIAPP_PORT = int(os.environ.get("MINIAPP_PORT", "5000"))
+MINIAPP_PORT = int(os.environ.get("MINIAPP_PORT", "3000"))
 MINIAPP_URL = os.environ.get("MINIAPP_URL", "").strip().rstrip("/")
 
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML") if (telebot and BOT_TOKEN) else None
@@ -70,7 +71,7 @@ HELP_TEXT = (
     "/отменить_отпуск 05.07 — удалить отпуск, задевающий эти даты\n"
     "/мои — мои отметки и отпуска\n"
     "/кто_я — как я записан в графике\n"
-    "/я &lt;фамилия&gt; — привязать аккаунт к фамилии из штатного списка\n"
+    "/я Фамилия — привязать мой Telegram к фамилии из штатного списка\n"
     "/help — эта справка\n\n"
     "<b>Для админов</b>\n"
     "/сотрудники — список сотрудников\n"
@@ -137,29 +138,6 @@ def init_db():
     q("CREATE UNIQUE INDEX IF NOT EXISTS ux_duties ON duties(staff_id, day)")
 
 
-# ---------------- штатный список сотрудников ----------------
-
-SEED_STAFF = [
-    "Карапетян К.А.", "Баютина О.А.", "Билялов М.Ф.", "Гусаков А.Н.",
-    "Евсеев А.В.", "Захарова Т.Д.", "Змысля Н.А.", "Зуев Д.В.",
-    "Ким В.В.", "Козлов И.М.", "Кожахметов А.С.", "Обухов В.А.",
-    "Панасенко В.О.", "Торубара И.А.", "Гнусков А.М.", "Максимова А.Д.",
-    "Бужеря Е.В.", "Солопун С.В.", "Таранец Ю.А.", "Драницын В.В.",
-    "Костин И.С.", "Мишуткин В.В.", "Шаров А.А.",
-]
-
-
-def seed_staff():
-    """Добавляет сотрудников из штатного списка, если их ещё нет (без дубликатов)."""
-    init_db()
-    for name in SEED_STAFF:
-        if not q("SELECT 1 FROM staff WHERE lower(name)=lower(?)", (name,)):
-            execq("INSERT INTO staff(name, created_at) VALUES(?,?)", (name, today_iso()))
-
-
-seed_staff()
-
-
 def is_admin(tg_id):
     if tg_id in ADMIN_IDS:
         return True
@@ -196,6 +174,29 @@ def find_staff(query):
     if s.isdigit():
         return q("SELECT * FROM staff WHERE id=? OR tg_id=?", (int(s), int(s)))
     return q("SELECT * FROM staff WHERE lower(name) LIKE ?", ("%" + s + "%",))
+
+
+# ---------------- штатный список сотрудников ----------------
+
+SEED_STAFF = [
+    "Карапетян К.А.", "Баютина О.А.", "Билялов М.Ф.", "Гусаков А.Н.",
+    "Евсеев А.В.", "Захарова Т.Д.", "Змысля Н.А.", "Зуев Д.В.",
+    "Ким В.В.", "Козлов И.М.", "Кожахметов А.С.", "Обухов В.А.",
+    "Панасенко В.О.", "Торубара И.А.", "Гнусков А.М.", "Максимова А.Д.",
+    "Бужеря Е.В.", "Солопун С.В.", "Таранец Ю.А.", "Драницын В.В.",
+    "Костин И.С.", "Мишуткин В.В.", "Шаров А.А.",
+]
+
+
+def seed_staff():
+    """Добавляет сотрудников из штатного списка, если их ещё нет."""
+    init_db()
+    n = 0
+    for name in SEED_STAFF:
+        if not q("SELECT 1 FROM staff WHERE lower(name)=lower(?)", (name,)):
+            execq("INSERT INTO staff(name, created_at) VALUES(?,?)", (name, today_iso()))
+            n += 1
+    print("seed_staff: добавлено %s из %s" % (n, len(SEED_STAFF)))
 
 
 # ---------------- запись данных ----------------
@@ -313,6 +314,7 @@ RANGE_CHARS = set("—–-…")
 VAC_RE = re.compile(r"отпуск|отпуска|отгул")
 UNAVAIL_RE = re.compile(
     r"не\s+мог|не\s+смог|нельзя|не\s+дежур|невозможно|в\s+отъезде|командиров|боле[юу]|болен|болеет"
+    r"|не\s+став|не\s+назнач|меня\s+не\s+будет|не\s+план|уберите\s+меня|не\s+хочу\s+дежур"
 )
 
 
@@ -646,7 +648,6 @@ def register_handlers():
         bot.reply_to(m, "Вы записаны как: <b>%s</b> (id %s, tg %s)" %
                         (esc(staff["name"]), staff["id"], m.from_user.id))
 
-
     @bot.message_handler(commands=["я"])
     def cmd_link_me(m):
         """Привязка аккаунта к фамилии из штатного списка: /я Карапетян"""
@@ -664,8 +665,9 @@ def register_handlers():
             return
         old = staff_by_tg(m.from_user.id)
         if old:
-            bot.reply_to(m, "Вы уже записаны как <b>%s</b>. Обратитесь к админу для смены."
-                            % esc(old["name"]))
+            bot.reply_to(m, "Вы уже записаны как <b>%s</b>. "
+                            "Попросите админа удалить эту запись: /удалить_сотрудника %s"
+                            % (esc(old["name"]), esc(old["name"])))
             return
         execq("UPDATE staff SET tg_id=? WHERE id=?", (m.from_user.id, r["id"]))
         bot.reply_to(m, "✅ Теперь вы в графике как <b>%s</b>." % esc(r["name"]))
@@ -719,8 +721,9 @@ def register_handlers():
             u = q("SELECT COUNT(*) c FROM unavail WHERE staff_id=?", (r["id"],))[0]["c"]
             v = q("SELECT COUNT(*) c FROM vacations WHERE staff_id=?", (r["id"],))[0]["c"]
             d = q("SELECT COUNT(*) c FROM duties WHERE staff_id=?", (r["id"],))[0]["c"]
-            lines.append("%s. %s — не может: %s, отпусков: %s, дежурств: %s" %
-                         (r["id"], esc(r["name"]), u, v, d))
+            tg = " (tg)" if r["tg_id"] else ""
+            lines.append("%s. %s%s — не может: %s, отпусков: %s, дежурств: %s" %
+                         (r["id"], esc(r["name"]), tg, u, v, d))
         bot.reply_to(m, "\n".join(lines))
 
     @bot.message_handler(commands=["имя"])
@@ -805,6 +808,7 @@ def register_handlers():
         execq("DELETE FROM vacations WHERE staff_id=?", (sid,))
         execq("DELETE FROM staff WHERE id=?", (sid,))
         bot.reply_to(m, "✅ Сотрудник <b>%s</b> и все его записи удалены." % esc(rows[0]["name"]))
+        seed_staff()  # если удалили кого-то из штатного списка — вернём (без tg_id)
 
     @bot.message_handler(commands=["все"])
     def cmd_all(m):
@@ -941,17 +945,29 @@ def dataset():
 
 class MiniAppHandler(BaseHTTPRequestHandler):
 
+    def _template_text(self):
+        # ищем index.html и в корне проекта, и в папке miniapp/
+        for p in (BASE_DIR / "index.html", BASE_DIR / "miniapp" / "index.html"):
+            try:
+                return p.read_text("utf-8")
+            except OSError:
+                continue
+        return None
+
     def do_GET(self):
         path = self.path.split("?")[0]
         if path in ("/", "/index.html", "/miniapp", "/miniapp/"):
-            try:
-                tpl = (BASE_DIR / "miniapp" / "index.html").read_text("utf-8")
-            except OSError:
-                self._send(404, "index.html не найден")
+            tpl = self._template_text()
+            if tpl is None:
+                self._send(404, "index.html не найден (нет файла ни в корне проекта, "
+                                 "ни в папке miniapp/)")
                 return
             data = json.dumps(dataset(), ensure_ascii=False)
             body = tpl.replace("/*__DATA__*/null", data).encode("utf-8")
             self._send(200, body, "text/html; charset=utf-8")
+        elif path in ("/api/schedule", "/data.json"):
+            data = json.dumps(dataset(), ensure_ascii=False).encode("utf-8")
+            self._send(200, data, "application/json; charset=utf-8")
         elif path == "/health":
             self._send(200, "ok", "text/plain; charset=utf-8")
         else:
@@ -992,6 +1008,7 @@ def main():
     if not BOT_TOKEN:
         raise SystemExit("Не задан BOT_TOKEN (переменная окружения).")
     init_db()
+    seed_staff()
     register_handlers()
     start_miniapp()
     try:
