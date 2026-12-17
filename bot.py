@@ -8,7 +8,7 @@
 Переменные окружения:
   BOT_TOKEN    — токен бота от BotFather (обязательно)
   MINIAPP_URL  — публичный адрес мини-аппа, напр. https://ваш-адрес-bothost/ (для кнопки «График»)
-  MINIAPP_PORT — порт раздачи статики (по умолчанию 3000, должен совпадать с портом веб-приложения в Bothost)
+  MINIAPP_PORT — порт раздачи статики (по умолчанию 5000)
   ADMIN_IDS    — Telegram ID админов через запятую (необязательно)
   ADMIN_CODE   — код для команды «/админ <код>» (необязательно)
   DATA_DIR     — каталог базы (по умолчанию /app/data на Bothost, иначе ./data)
@@ -48,7 +48,7 @@ if os.path.isdir("/app/data"):
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "duty_bot.db"
 BASE_DIR = Path(__file__).resolve().parent
-MINIAPP_PORT = int(os.environ.get("MINIAPP_PORT", "3000"))
+MINIAPP_PORT = int(os.environ.get("MINIAPP_PORT", "5000"))
 MINIAPP_URL = os.environ.get("MINIAPP_URL", "").strip().rstrip("/")
 
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML") if (telebot and BOT_TOKEN) else None
@@ -904,7 +904,7 @@ class MiniAppHandler(BaseHTTPRequestHandler):
                 except OSError:
                     continue
             if tpl is None:
-                self._send(404, "index.html не найден")
+                self._send(404, "index.html не найден (нет файла в корне и в папке miniapp/)")
                 return
             data = json.dumps(dataset(), ensure_ascii=False)
             body = tpl.replace("/*__DATA__*/null", data).encode("utf-8")
