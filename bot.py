@@ -70,6 +70,7 @@ HELP_TEXT = (
     "/отменить_отпуск 05.07 — удалить отпуск, задевающий эти даты\n"
     "/мои — мои отметки и отпуска\n"
     "/кто_я — как я записан в графике\n"
+    "/я &lt;фамилия&gt; — привязать аккаунт к фамилии из штатного списка\n"
     "/help — эта справка\n\n"
     "<b>Для админов</b>\n"
     "/сотрудники — список сотрудников\n"
@@ -134,6 +135,29 @@ def init_db():
             day TEXT NOT NULL,
             note TEXT)""")
     q("CREATE UNIQUE INDEX IF NOT EXISTS ux_duties ON duties(staff_id, day)")
+
+
+# ---------------- штатный список сотрудников ----------------
+
+SEED_STAFF = [
+    "Карапетян К.А.", "Баютина О.А.", "Билялов М.Ф.", "Гусаков А.Н.",
+    "Евсеев А.В.", "Захарова Т.Д.", "Змысля Н.А.", "Зуев Д.В.",
+    "Ким В.В.", "Козлов И.М.", "Кожахметов А.С.", "Обухов В.А.",
+    "Панасенко В.О.", "Торубара И.А.", "Гнусков А.М.", "Максимова А.Д.",
+    "Бужеря Е.В.", "Солопун С.В.", "Таранец Ю.А.", "Драницын В.В.",
+    "Костин И.С.", "Мишуткин В.В.", "Шаров А.А.",
+]
+
+
+def seed_staff():
+    """Добавляет сотрудников из штатного списка, если их ещё нет (без дубликатов)."""
+    init_db()
+    for name in SEED_STAFF:
+        if not q("SELECT 1 FROM staff WHERE lower(name)=lower(?)", (name,)):
+            execq("INSERT INTO staff(name, created_at) VALUES(?,?)", (name, today_iso()))
+
+
+seed_staff()
 
 
 def is_admin(tg_id):
@@ -622,6 +646,30 @@ def register_handlers():
         bot.reply_to(m, "Вы записаны как: <b>%s</b> (id %s, tg %s)" %
                         (esc(staff["name"]), staff["id"], m.from_user.id))
 
+
+    @bot.message_handler(commands=["я"])
+    def cmd_link_me(m):
+        """Привязка аккаунта к фамилии из штатного списка: /я Карапетян"""
+        arg = cmd_args(m)
+        rows = find_staff(arg) if arg else []
+        if len(rows) != 1:
+            bot.reply_to(m, "Укажите свою фамилию из списка: <code>/я Карапетян</code>")
+            return
+        r = rows[0]
+        if r["tg_id"] == m.from_user.id:
+            bot.reply_to(m, "Вы уже привязаны: <b>%s</b>" % esc(r["name"]))
+            return
+        if r["tg_id"]:
+            bot.reply_to(m, "Имя «%s» уже занято другим аккаунтом." % esc(r["name"]))
+            return
+        old = staff_by_tg(m.from_user.id)
+        if old:
+            bot.reply_to(m, "Вы уже записаны как <b>%s</b>. Обратитесь к админу для смены."
+                            % esc(old["name"]))
+            return
+        execq("UPDATE staff SET tg_id=? WHERE id=?", (m.from_user.id, r["id"]))
+        bot.reply_to(m, "✅ Теперь вы в графике как <b>%s</b>." % esc(r["name"]))
+
     # ---------- админские ----------
 
     def _resolve_admin_target(m, tokens):
@@ -896,15 +944,10 @@ class MiniAppHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         if path in ("/", "/index.html", "/miniapp", "/miniapp/"):
-            tpl = None
-            for cand in (BASE_DIR / "index.html", BASE_DIR / "miniapp" / "index.html"):
-                try:
-                    tpl = cand.read_text("utf-8")
-                    break
-                except OSError:
-                    continue
-            if tpl is None:
-                self._send(404, "index.html не найден (нет файла в корне и в папке miniapp/)")
+            try:
+                tpl = (BASE_DIR / "miniapp" / "index.html").read_text("utf-8")
+            except OSError:
+                self._send(404, "index.html не найден")
                 return
             data = json.dumps(dataset(), ensure_ascii=False)
             body = tpl.replace("/*__DATA__*/null", data).encode("utf-8")
