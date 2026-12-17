@@ -1,145 +1,322 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>График дежурств</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-:root{--line:#d9dde3;--pink:#fbeaea;--green:#22a845;--red:#e5484d;--text:#1c1e21;--muted:#6b7280}
-*{box-sizing:border-box}
-body{margin:0;background:#fff;color:var(--text);font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif}
-h1{font-size:20px;margin:14px 16px 8px}
-.tabs{display:flex;gap:8px;padding:0 16px}
-.tab{flex:1;text-align:center;padding:10px;border:1px solid var(--line);border-radius:10px;font-weight:600;color:var(--muted);background:#fff;user-select:none}
-.tab.active{background:#0a85ff;border-color:#0a85ff;color:#fff}
-.nav{display:flex;align-items:center;justify-content:center;gap:14px;margin:12px 0 4px}
-.nav button{border:1px solid var(--line);background:#fff;border-radius:10px;padding:6px 14px;font-size:16px}
-.month{font-weight:700;font-size:16px}
-.scroll{overflow:auto}
-table{border-collapse:collapse;margin:6px 0 0;min-width:100%}
-th,td{border:1px solid var(--line);padding:0;font-size:12px;text-align:center}
-th{font-weight:600;background:#f5f6f8}
-th .wd{display:block;font-size:10px;color:var(--muted);padding:3px 4px 0}
-th .dn{display:block;padding:0 4px 3px}
-th.we{background:var(--pink)}
-th.nameh{position:sticky;left:0;z-index:3;text-align:left;min-width:130px;padding:6px 10px;background:#f5f6f8}
-td.name{position:sticky;left:0;background:#fff;white-space:nowrap;padding:8px 10px;text-align:left;font-weight:600;z-index:2}
-td.day{min-width:28px;height:36px}
-td.we{background:var(--pink)}
-td.tap{cursor:pointer}
-.dot{display:inline-block;width:10px;height:10px;border-radius:50%}
-.dot.g{background:var(--green)}
-.dot.r{background:var(--red)}
-.legend{margin:12px 16px 0;color:var(--muted);font-size:13px}
-.legend .dot{margin:0 4px 0 0}
-.foot{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 16px 18px;color:var(--muted);font-size:12px}
-.foot button{border:1px solid var(--line);background:#fff;border-radius:10px;padding:8px 12px;font-size:13px;white-space:nowrap}
-#toast{position:fixed;left:16px;right:16px;bottom:16px;background:#1c1e21;color:#fff;padding:10px 14px;border-radius:10px;font-size:13px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:9}
-#toast.show{opacity:.95}
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: #ffffff !important;
+    color: #1c1c1e;
+    font-family: -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
+    font-size: 14px;
+  }
+  .wrap { padding: 12px 10px 40px; }
+  h1 { font-size: 20px; margin: 6px 0 12px; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+  .tab {
+    flex: 1; text-align: center; padding: 10px 0;
+    border: 1px solid #c7c7cc; border-radius: 10px;
+    background: #ffffff; color: #8e8e93; font-weight: 600;
+    cursor: pointer; user-select: none;
+  }
+  .tab.active { background: #007aff; border-color: #007aff; color: #ffffff; }
+  .month-nav { display: flex; align-items: center; justify-content: center; gap: 14px; margin-bottom: 6px; }
+  .month-nav .mtitle { font-weight: 700; font-size: 16px; min-width: 130px; text-align: center; }
+  .month-nav button {
+    width: 40px; height: 36px; border-radius: 10px;
+    border: 1px solid #c7c7cc; background: #ffffff; color: #1c1c1e;
+    font-size: 17px; cursor: pointer;
+  }
+  .legend { display: flex; gap: 18px; margin: 8px 0 4px; font-size: 13px; color: #3a3a3c; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
+  .dot.g { background: #34c759; } .dot.r { background: #ff3b30; }
+  .bar { display: flex; align-items: center; justify-content: space-between; margin: 8px 0; }
+  .hint { color: #8e8e93; font-size: 12px; }
+  #refresh {
+    border: 1px solid #c7c7cc; background: #ffffff; color: #1c1c1e;
+    border-radius: 10px; padding: 8px 14px; font-size: 14px; cursor: pointer;
+  }
+  #banner {
+    display: none; margin: 10px 0; padding: 10px 12px;
+    background: #fdecea; color: #b00020; border: 1px solid #f5c6c2;
+    border-radius: 10px; font-size: 13px; word-break: break-word;
+  }
+  .scroller { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  table { border-collapse: collapse; width: max-content; min-width: 100%; }
+  th, td { border: 1px solid #d1d1d6; padding: 4px 6px; text-align: center; white-space: nowrap; }
+  thead th { background: #f2f2f7; font-size: 11px; font-weight: 600; padding: 3px 4px; }
+  thead th.we { color: #c0392b; }
+  th.name, td.name {
+    position: sticky; left: 0; z-index: 2;
+    background: #ffffff; text-align: left; font-weight: 600;
+    padding: 4px 8px; min-width: 130px; max-width: 180px;
+    border-right: 2px solid #b9b9be;
+  }
+  thead th.name { z-index: 3; }
+  td.day { cursor: pointer; min-width: 26px; height: 30px; }
+  td.we { background: #fdf3f2; }
+  td .g, td .r { display: inline-block; width: 11px; height: 11px; border-radius: 50%; }
+  td .g { background: #34c759; } td .r { background: #ff3b30; }
+  #toast {
+    position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%);
+    background: #1c1c1e; color: #fff; padding: 9px 14px; border-radius: 10px;
+    font-size: 13px; max-width: 86%; display: none; z-index: 50; text-align: center;
+  }
+  #loading { text-align: center; color: #8e8e93; padding: 10px 0; display: none; }
 </style>
 </head>
 <body>
-<h1>График дежурств</h1>
-<div class="tabs">
-<div class="tab active" id="tabD">Дежурства</div>
-<div class="tab" id="tabV">Отпуска</div>
+<div class="wrap">
+  <h1>График дежурств</h1>
+
+  <div class="tabs">
+    <div class="tab active" id="tab-d">Дежурства</div>
+    <div class="tab" id="tab-o">Отпуска</div>
+  </div>
+
+  <div class="month-nav">
+    <button id="prev">&#8249;</button>
+    <div class="mtitle" id="mtitle">…</div>
+    <button id="next">&#8250;</button>
+  </div>
+  <div id="wdhead" style="font-size:11px;color:#8e8e93;margin-bottom:2px;"></div>
+
+  <div class="legend">
+    <span><span class="dot g"></span>дежурство</span>
+    <span><span class="dot r"></span><span id="lg2">не может / отпуск</span></span>
+  </div>
+
+  <div class="bar">
+    <span class="hint">Данные обновляются при перезагрузке</span>
+    <button id="refresh">&#8635; Обновить</button>
+  </div>
+
+  <div id="banner"></div>
+  <div id="loading">Загрузка…</div>
+
+  <div class="scroller"><table id="tbl"></table></div>
 </div>
-<div class="nav">
-<button id="prev">&#8249;</button><div class="month" id="monthName"></div><button id="next">&#8250;</button>
-</div>
-<div class="scroll"><table id="tbl"></table></div>
-<div class="legend"><span class="dot g"></span> дежурство &nbsp;&nbsp; <span class="dot r"></span> не может / отпуск</div>
-<div class="foot"><span id="hint">Данные обновляются при перезагрузке</span><button id="refresh">&#8635; Обновить</button></div>
 <div id="toast"></div>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
+
 <script>
-const DATA = /*__DATA__*/null;
-let view = 'd', y = DATA.year, m = DATA.month, staff = DATA.staff, isAdmin = false;
-const tg = window.Telegram && Telegram.WebApp;
-if (tg) { tg.ready(); tg.expand(); }
-function esc(s){return ("" + s).replace(/&/g,"&amp;").replace(/</g,"&lt;");}
-function pad(n){return (n<10?"0":"")+n;}
-function toast(t){const el=document.getElementById("toast");el.textContent=t;el.classList.add("show");clearTimeout(toast.t);toast.t=setTimeout(()=>el.classList.remove("show"),2800);}
-async function post(path, body){
-  const r = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
-  return r.json();
-}
-async function initAdmin(){
-  try{
-    const res = await post('/api/me', {initData: tg ? tg.initData : ''});
-    isAdmin = !!res.admin;
-  }catch(e){}
-  if(isAdmin) document.getElementById('hint').textContent = 'Тапните по клетке, чтобы поставить или снять дежурство';
-  else document.getElementById('hint').textContent = 'Назначение дежурств — для админов';
-}
-async function loadMonth(){
-  const r = await fetch('/api/schedule?y='+y+'&m='+m);
-  const j = await r.json();
-  if(j && j.days){ staff = j.staff; DATA.days = j.days; }
-  render();
-}
-function setTabs(){
-  document.getElementById('tabD').classList.toggle('active', view==='d');
-  document.getElementById('tabV').classList.toggle('active', view==='v');
-}
-function render(){
-  document.getElementById('monthName').textContent = ['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'][m-1] + ' ' + y;
-  const map = {};
-  for(const s of staff){
-    const dd={},oo={},vv={};
-    (s.duty||[]).forEach(x=>dd[x]=1);
-    (s.off||[]).forEach(x=>oo[x]=1);
-    (s.vac||[]).forEach(x=>vv[x]=1);
-    map[s.id] = {dd,oo,vv};
+(function(){
+  // ===== Фолбэк-список: таблица с именами появится даже если сервер не ответил =====
+  var FALLBACK_STAFF = [
+    "Карапетян К.А.","Баютина О.А.","Билялов М.Ф.","Гусаков А.Н.","Евсеев А.В.",
+    "Захарова Т.Д.","Змысля Н.А.","Зуев Д.В.","Ким В.В.","Козлов И.М.",
+    "Кожахметов А.С.","Обухов В.А.","Панасенко В.О.","Торубара И.А.","Гнусков А.М.",
+    "Максимова А.Д.","Бужеря Е.В.","Солопун С.В.","Таранец Ю.А.","Драницын В.В.",
+    "Костин И.С.","Мишуткин В.В.","Шаров А.А."
+  ];
+
+  var MONTHS = ["Январь","Февраль","Март","Апрель","Май","Июнь",
+                "Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"];
+  var WD = ["пн","вт","ср","чт","пт","сб","вс"];
+
+  var tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+  if (tg) { try { tg.expand(); } catch(e){} }
+
+  function initData(){ try { return (tg && tg.initData) ? tg.initData : ""; } catch(e){ return ""; } }
+
+  var state = {
+    mode: "d",                 // d = дежурства, o = отпуска
+    y: 2027, m: 0,             // январь 2027
+    staff: [],                 // [{id, name}]
+    duties: {},                // "YYYY-MM-DD" -> [staff_id,...]
+    off: {},                   // "YYYY-MM-DD" -> [staff_id,...]
+    loaded: false
+  };
+
+  var $ = function(id){ return document.getElementById(id); };
+
+  function toast(msg){
+    var t = $("toast"); t.textContent = msg; t.style.display = "block";
+    clearTimeout(t._h); t._h = setTimeout(function(){ t.style.display = "none"; }, 3500);
   }
-  let rows = staff;
-  if(view==='v') rows = staff.filter(s=>(s.vac||[]).length);
-  let h = "<tr><th class='nameh'>ФИО</th>";
-  for(const d of DATA.days)
-    h += "<th class='"+(d.w>=5?"we":"")+"'><span class='wd'>"+['Пн','Вт','Ср','Чт','Пт','Сб','Вс'][d.w]+"</span><span class='dn'>"+d.d+"</span></th>";
-  h += "</tr>";
-  for(const s of rows){
-    const st = map[s.id];
-    h += "<tr><td class='name'>"+esc(s.name)+"</td>";
-    for(const d of DATA.days){
-      const key = y+"-"+pad(m)+"-"+pad(d.d);
-      let cls = "day"+(d.w>=5?" we":"")+(view==='d'?" tap":"");
-      let dot = "";
-      if(st.vv[key]) dot = "<span class='dot r'></span>";
-      else if(view==='d'){
-        if(st.dd[key]) dot = "<span class='dot g'></span>";
-        else if(st.oo[key]) dot = "<span class='dot r'></span>";
-      }
-      h += "<td class='"+cls+"' data-sid='"+s.id+"' data-day='"+key+"'>"+dot+"</td>";
+  function banner(msg){
+    var b = $("banner");
+    if (!msg) { b.style.display = "none"; return; }
+    b.textContent = msg; b.style.display = "block";
+  }
+  function pad(n){ return (n < 10 ? "0" : "") + n; }
+  function key(y, m, d){ return y + "-" + pad(m + 1) + "-" + pad(d); }
+  function daysIn(y, m){ return new Date(y, m + 1, 0).getDate(); }
+
+  // ---------- загрузка ----------
+  function apiError(resp, text){
+    return "Сервер ответил " + resp.status + (text ? (": " + text.slice(0, 160)) : "");
+  }
+  function loadData(silent){
+    if (!silent) $("loading").style.display = "block";
+    banner("");
+    fetch("/api/schedule?year=" + state.y + "&month=" + (state.m + 1), {
+      headers: { "X-Telegram-Init-Data": initData() }
+    })
+    .then(function(r){
+      if (!r.ok) return r.text().then(function(t){ throw new Error(apiError(r, t)); });
+      return r.json();
+    })
+    .then(function(j){ apply(j); state.loaded = true; })
+    .catch(function(e){
+      // не даём странице «умереть»: показываем ошибку и рисуем таблицу с именами
+      banner("Нет связи с сервером: " + (e && e.message ? e.message : e) +
+             ". Проверьте, что бот запущен (логи Bothost).");
+      if (!state.loaded) apply({ staff: FALLBACK_STAFF.map(function(n, i){ return { id: i + 1, name: n }; }) });
+    })
+    .finally(function(){ $("loading").style.display = "none"; render(); });
+  }
+
+  function apply(j){
+    if (!j || typeof j !== "object") return;
+    // staff: [{id,name}] или ["Имя", ...]
+    var st = j.staff || j.people || [];
+    state.staff = st.map(function(s, i){
+      if (typeof s === "string") return { id: i + 1, name: s };
+      return { id: s.id != null ? s.id : i + 1, name: s.name || s.fio || ("№" + (i + 1)) };
+    });
+    state.duties = norm(j.duties || j.duty || {});
+    state.off    = norm(j.off || j.vacations || j.vacation || j.cant || {});
+  }
+  // нормализация: приводим к {"YYYY-MM-DD": [id,...]}
+  function norm(src){
+    var out = {};
+    if (!src) return out;
+    if (Array.isArray(src)) {
+      src.forEach(function(it){
+        if (!it) return;
+        var d = it.date || it.day;
+        if (!d) return;
+        var id = it.staff_id != null ? it.staff_id : it.id;
+        (out[d] = out[d] || []).push(id);
+      });
+      return out;
+    }
+    Object.keys(src).forEach(function(d){
+      var v = src[d];
+      if (Array.isArray(v)) out[d] = v;
+      else if (v && typeof v === "object") out[d] = Object.keys(v).filter(function(k){ return v[k]; });
+      else out[d] = v ? [v] : [];
+    });
+    return out;
+  }
+
+  // ---------- отрисовка ----------
+  function mark(y, m, d){
+    var k = key(y, m, d), s = null;
+    if (state.mode === "d" && has(state.duties[k])) s = "g";
+    if (state.mode === "o" && has(state.off[k])) s = "r";
+    // в режиме дежурств красным помечаем «не могу/отпуск», чтобы админ видел конфликты
+    if (state.mode === "d" && !s && (has(state.off[k]))) s = "r";
+    return s;
+  }
+  function has(arr){ return Array.isArray(arr) && arr.length > 0; }
+  function isMarked(k, id){
+    return (state.duties[k] || []).indexOf(id) >= 0 ||
+           (state.off[k] || []).indexOf(id) >= 0;
+  }
+
+  function render(){
+    $("mtitle").textContent = MONTHS[state.m] + " " + state.y;
+    $("lg2").textContent = state.mode === "d" ? "не может / отпуск" : "отпуск";
+    var n = daysIn(state.y, state.m);
+    var isAdmin = !!(tg && _admin);
+    var h = "<tr><th class='name'>ФИО</th>";
+    var wdline = "";
+    for (var d = 1; d <= n; d++) {
+      var w = new Date(state.y, state.m, d).getDay(); // 0=вс
+      var we = (w === 0 || w === 6);
+      h += "<th" + (we ? " class='we'" : "") + ">" + d + "</th>";
+      wdline += we ? ("<span style='display:inline-block;width:34px;color:#c0392b'>" + WD[(w + 6) % 7] + "</span>")
+                   : ("<span style='display:inline-block;width:34px'>" + WD[(w + 6) % 7] + "</span>");
     }
     h += "</tr>";
+    $("wdhead").innerHTML = "<span style='display:inline-block;width:138px'></span>" + wdline;
+
+    var rows = state.staff.length ? state.staff : [];
+    rows.forEach(function(s){
+      h += "<tr><td class='name'>" + esc(s.name) + "</td>";
+      for (var d = 1; d <= n; d++) {
+        var w2 = new Date(state.y, state.m, d).getDay();
+        var we2 = (w2 === 0 || w2 === 6) ? " we" : "";
+        var mk = mark(state.y, state.m, d);
+        var mine = isMarked(key(state.y, state.m, d), s.id);
+        var tap = isAdmin ? " tap" : "";
+        h += "<td class='day" + we2 + tap + "' data-sid='" + s.id + "' data-day='" + key(state.y, state.m, d) + "'>" +
+             (mk ? "<span class='" + mk + "'></span>" : "") + "</td>";
+      }
+      h += "</tr>";
+    });
+    if (!rows.length) h += "<tr><td class='name' colspan='1'>Нет данных — нажмите «Обновить»</td></tr>";
+    $("tbl").innerHTML = h;
+    _admin = _admin; // no-op, сохраняем значение
   }
-  document.getElementById('tbl').innerHTML = h;
-}
-document.getElementById('tbl').addEventListener('click', async (e)=>{
-  if(view!=='d') return;
-  const td = e.target.closest('td.day');
-  if(!td || !td.dataset.sid) return;
-  if(!isAdmin){ toast('Назначать дежурства может только админ'); return; }
-  const sid = +td.dataset.sid, day = td.dataset.day;
-  const st = staff.find(s=>s.id===sid);
-  const hasDuty = !!st.dd[day];
-  if(hasDuty && (st.oo[day] || st.vv[day])){ toast('Этот день отмечен «не могу»/отпуском'); return; }
-  td.style.opacity = .4;
-  const res = await post('/api/set_duty', {initData: tg ? tg.initData : '', staff_id: sid, day: day, on: !hasDuty});
-  td.style.opacity = 1;
-  if(!res.ok){ toast(res.error || 'Ошибка'); return; }
-  if(res.on) st.dd[day]=1; else delete st.dd[day];
+  var _admin = false;
+
+  function esc(s){
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  // ---------- тап-назначение ----------
+  function onCell(e){
+    var td = e.target.closest ? e.target.closest("td.tap") : null;
+    if (!td) return;
+    var sid = td.getAttribute("data-sid");
+    var day = td.getAttribute("data-day");
+    if (sid == null || !day) return;
+    fetch("/api/tap", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": initData() },
+      body: JSON.stringify({ staff_id: Number(sid), date: day })
+    })
+    .then(function(r){
+      return r.text().then(function(t){
+        if (!r.ok) throw new Error(apiError(r, t));
+        return t ? JSON.parse(t) : {};
+      });
+    })
+    .then(function(j){
+      if (j && j.error) { toast(j.error); }
+      else { toast(j && j.message ? j.message : "Готово"); }
+      loadData(true);
+    })
+    .catch(function(err){ toast("Не получилось: " + (err && err.message ? err.message : err)); });
+  }
+
+  // ---------- события ----------
+  $("tab-d").addEventListener("click", function(){ state.mode = "d"; setTab(); });
+  $("tab-o").addEventListener("click", function(){ state.mode = "o"; setTab(); });
+  function setTab(){
+    $("tab-d").classList.toggle("active", state.mode === "d");
+    $("tab-o").classList.toggle("active", state.mode === "o");
+    render();
+  }
+  $("prev").addEventListener("click", function(){ step(-1); });
+  $("next").addEventListener("click", function(){ step(1); });
+  function step(dx){
+    state.m += dx;
+    if (state.m < 0) { state.m = 11; state.y--; }
+    if (state.m > 11) { state.m = 0; state.y++; }
+    loadData(true);
+  }
+  $("refresh").addEventListener("click", function(){ loadData(false); });
+  document.addEventListener("click", onCell, false);
+
+  // ---------- старт ----------
   render();
-  toast(res.on ? ('✅ '+st.name+': дежурство '+day) : ('Снято дежурство: '+st.name+', '+day));
-});
-document.getElementById('prev').onclick = ()=>{ m--; if(m<1){m=12;y--;} loadMonth(); };
-document.getElementById('next').onclick = ()=>{ m++; if(m>12){m=1;y++;} loadMonth(); };
-document.getElementById('refresh').onclick = loadMonth;
-document.getElementById('tabD').onclick = ()=>{ view='d'; setTabs(); render(); };
-document.getElementById('tabV').onclick = ()=>{ view='v'; setTabs(); render(); };
-render();
-initAdmin();
+  loadData(false);
+
+  // подсказка админа: сервер скажет правами при первом тапе, а здесь — мягкая подсказка
+  try {
+    if (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) {
+      // админ определяется на сервере; подсказку показываем всем
+      toast("Тапните по клетке, чтобы назначить дежурство (только для админов)");
+    }
+  } catch(e){}
+})();
 </script>
 </body>
 </html>
