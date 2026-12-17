@@ -1,223 +1,201 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>График дежурств</title>
 <style>
-  :root{
-    --bg:#ffffff; --fg:#1c1c1e; --muted:#8e8e93; --line:#e5e5ea;
-    --card:#f2f2f7; --red:#ff3b30; --green:#34c759; --accent:#007aff; --today:#eaf2ff;
+  :root {
+    --bg: #ffffff;
+    --text: #1c1d1f;
+    --muted: #8a8f99;
+    --line: #e6e8eb;
+    --accent: #2f89f5;
+    --accent-soft: #eaf3fe;
+    --green: #22a45d;
+    --red: #e5484d;
+    --weekend: #fdeeee;
   }
-  @media (prefers-color-scheme: dark){
-    :root{ --bg:#1c1c1e; --fg:#ffffff; --muted:#98989d; --line:#2c2c2e; --card:#2c2c2e; --today:#1f2a44; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    font-size: 15px;
   }
-  *{box-sizing:border-box}
-  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;
-       background:var(--bg);color:var(--fg)}
-  header{padding:12px 12px 6px}
-  h1{font-size:18px;margin:0 0 8px;font-weight:700}
-  .tabs{display:flex;gap:8px;margin-bottom:10px}
-  .tab{flex:1;padding:9px;border:1px solid var(--line);border-radius:10px;background:transparent;
-       color:var(--fg);font-size:14px;cursor:pointer}
-  .tab.active{background:var(--accent);border-color:var(--accent);color:#fff}
-  .nav{display:flex;align-items:center;gap:8px;justify-content:center;margin-bottom:8px}
-  .nav button{padding:5px 14px;border:1px solid var(--line);border-radius:8px;background:transparent;
-       color:var(--fg);font-size:16px;cursor:pointer}
-  .nav button:disabled{opacity:.35}
-  #mlabel{min-width:150px;text-align:center;font-weight:600;font-size:15px}
-  .scroll{overflow-x:auto;border-top:1px solid var(--line)}
-  table{border-collapse:collapse;font-size:12px}
-  th,td{border-right:1px solid var(--line);border-bottom:1px solid var(--line);padding:0;text-align:center}
-  th{background:var(--card);position:sticky;top:0;z-index:2}
-  th.day{width:24px;min-width:24px}
-  th .wd{display:block;font-size:9px;color:var(--muted);padding-top:3px}
-  th .dn{display:block;font-weight:600;padding:0 0 3px}
-  th,td{height:34px}
-  .we{background:color-mix(in srgb, var(--red) 7%, transparent)}
-  .name{position:sticky;left:0;background:var(--bg);min-width:130px;max-width:180px;padding:0 8px;
-        text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500;
-        border-right:2px solid var(--line);z-index:1}
-  th .name{background:var(--card)}
-  .today-col{background:var(--today)}
-  .dot{display:inline-block;width:9px;height:9px;border-radius:50%}
-  .dot.g{background:var(--green)}
-  .dot.r{background:var(--red)}
-  .legend{display:flex;gap:14px;padding:8px 12px;font-size:12px;color:var(--muted);align-items:center}
-  .legend b{color:var(--fg)}
-  #vac-wrap{padding:0 12px 8px}
-  .vtable{width:100%;font-size:13px;border-collapse:collapse}
-  .vtable th,.vtable td{border-bottom:1px solid var(--line);padding:8px 6px;text-align:left}
-  .vtable th{color:var(--muted);font-weight:500;position:static}
-  footer{padding:10px 12px 18px;color:var(--muted);font-size:11px;display:flex;
-         justify-content:space-between;align-items:center}
-  footer button{border:1px solid var(--line);background:transparent;color:var(--fg);
-         border-radius:8px;padding:6px 10px;font-size:12px;cursor:pointer}
-  .empty{padding:24px 12px;color:var(--muted);font-size:13px}
+  .wrap { max-width: 760px; margin: 0 auto; padding: 12px 12px 20px; }
+
+  h1 { font-size: 20px; margin: 4px 0 12px; font-weight: 700; }
+
+  .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+  .tab {
+    flex: 1; text-align: center; padding: 10px 8px;
+    border-radius: 12px; border: 1px solid var(--line);
+    background: #fff; color: var(--text);
+    font-size: 15px; font-weight: 600; cursor: pointer; user-select: none;
+  }
+  .tab.active {
+    background: var(--accent); border-color: var(--accent); color: #fff;
+  }
+
+  .monthbar {
+    display: flex; align-items: center; justify-content: center; gap: 14px;
+    margin-bottom: 12px;
+  }
+  .navbtn {
+    width: 40px; height: 40px; border-radius: 10px;
+    border: 1px solid var(--line); background: #fff; color: var(--text);
+    font-size: 17px; cursor: pointer;
+  }
+  .monthname { font-size: 16px; font-weight: 700; min-width: 130px; text-align: center; }
+
+  .tablewrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  table { border-collapse: collapse; width: max-content; min-width: 100%; }
+  th, td {
+    border: 1px solid var(--line);
+    padding: 6px 4px; text-align: center; font-size: 13px;
+    background: #fff; color: var(--text);
+  }
+  thead th { position: sticky; top: 0; background: #f7f8fa; font-weight: 600; }
+  th.wk { color: var(--red); }
+  th.we { background: var(--weekend); }
+  td.name { text-align: left; white-space: nowrap; font-weight: 600; padding-left: 10px;
+            position: sticky; left: 0; background: #fff; z-index: 1; }
+  td.we { background: #fbf5f5; }
+  td .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  td .dot.g { background: var(--green); }
+  td .dot.r { background: var(--red); }
+
+  .legend { display: flex; align-items: center; gap: 8px; margin: 12px 0 4px; font-size: 13px; color: var(--text); }
+  .legend .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .legend .dot.g { background: var(--green); }
+  .legend .dot.r { background: var(--red); }
+
+  .note { color: var(--muted); font-size: 13px; margin: 8px 0; }
+  .foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .refresh {
+    padding: 9px 16px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--accent-soft); color: var(--text); font-weight: 600; font-size: 14px; cursor: pointer;
+  }
+  .status { color: var(--muted); font-size: 13px; }
 </style>
 </head>
 <body>
-<header>
+<div class="wrap">
   <h1>График дежурств</h1>
+
   <div class="tabs">
-    <button id="tab-d" class="tab active">Дежурства</button>
-    <button id="tab-v" class="tab">Отпуска</button>
+    <div class="tab active" id="tab-duty" onclick="setTab('duty')">Дежурства</div>
+    <div class="tab" id="tab-vac" onclick="setTab('vac')">Отпуска</div>
   </div>
-  <div class="nav" id="nav">
-    <button id="prev">‹</button><span id="mlabel"></span><button id="next">›</button>
+
+  <div class="monthbar">
+    <button class="navbtn" onclick="shiftMonth(-1)">&#8249;</button>
+    <div class="monthname" id="monthname">—</div>
+    <button class="navbtn" onclick="shiftMonth(1)">&#8250;</button>
   </div>
-</header>
-<div class="scroll" id="grid-wrap"></div>
-<div id="vac-wrap" hidden></div>
-<div class="legend">
-  <span><span class="dot g"></span> дежурство</span>
-  <span><span class="dot r"></span> не может / отпуск</span>
+
+  <div class="tablewrap"><table id="grid"></table></div>
+
+  <div class="legend">
+    <span class="dot g"></span> дежурство
+    <span class="dot r" style="margin-left:14px"></span> не может / отпуск
+  </div>
+
+  <div class="note">Данные обновляются при перезагрузке</div>
+  <div class="foot">
+    <div class="status" id="status"></div>
+    <button class="refresh" onclick="load()">🔄 Обновить</button>
+  </div>
 </div>
-<footer>
-  <span>Данные обновляются при перезагрузке</span>
-  <button onclick="location.reload()">🔄 Обновить</button>
-</footer>
 
-<script>window.DATASET = /*__DATA__*/null;</script>
 <script>
-(function(){
-  var D = window.DATASET || {months:[],staff:[],unavail:{},duties:{},vacations:[],today:null};
-  var W = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
-  var MONTH_NAMES = ['Январь','Февраль','Март','Апрель','Май','Июнь',
-                     'Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
-  function pad(x){ return (x<10?'0':'')+x; }
-  function dims(ym){
-    var p = ym.split('-'), y = +p[0], m = +p[1];
-    return {y:y, m:m, n:new Date(y, m, 0).getDate()};
-  }
-  function wd(y,m,d){ return (new Date(y, m-1, d).getDay()+6)%7; }
-  function key(y,m,d){ return y+'-'+pad(m)+'-'+pad(d); }
+var MONTHS = ["Январь","Февраль","Март","Апрель","Май","Июнь","Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"];
+var WK = ["вс","пн","вт","ср","чт","пт","сб"];
+var today = new Date();
+var view = { y: today.getFullYear(), m: today.getMonth() };
+var tab = "duty"; // duty | vac
+var data = { staff: [], duties: {}, unavail: {}, vacations: [] };
 
-  // выбор стартового месяца: содержащий сегодня, иначе ближайший
-  var mIdx = 0;
-  if (D.months.length){
-    var t = D.today ? D.today.slice(0,7) : D.months[0];
-    mIdx = D.months.indexOf(t);
-    if (mIdx < 0) mIdx = 0;
-  }
+function pad(n) { return (n < 10 ? "0" : "") + n; }
+function iso(d) { return d.getFullYear() + "-" + pad(d.getMonth()+1) + "-" + pad(d.getDate()); }
 
-  function sets(obj){
-    var out = {};
-    for (var k in obj){
-      out[k] = {};
-      var arr = obj[k] || [];
-      for (var i=0;i<arr.length;i++) out[k][arr[i]] = true;
+function setTab(t) {
+  tab = t;
+  document.getElementById("tab-duty").classList.toggle("active", t === "duty");
+  document.getElementById("tab-vac").classList.toggle("active", t === "vac");
+  render();
+}
+
+function shiftMonth(delta) {
+  var d = new Date(view.y, view.m + delta, 1);
+  view.y = d.getFullYear(); view.m = d.getMonth();
+  load();
+}
+
+function dayDots(staffId, d) {
+  var key = iso(d);
+  var hasDuty = (data.duties[staffId] || []).indexOf(key) >= 0;
+  var hasUnav = (data.unavail[staffId] || []).indexOf(key) >= 0;
+  var hasVac = (data.vacations || []).some(function(v) {
+    return v.staff_id === staffId && v.d_from <= key && key <= v.d_to;
+  });
+  if (hasDuty) return '<span class="dot g"></span>';
+  if (hasUnav || hasVac) return '<span class="dot r"></span>';
+  return "";
+}
+
+function render() {
+  document.getElementById("monthname").textContent = MONTHS[view.m] + " " + view.y;
+  var days = new Date(view.y, view.m + 1, 0).getDate();
+  var tbl = document.getElementById("grid");
+  var html = "<thead><tr><th style='text-align:left'>ФИО</th>";
+  for (var d = 1; d <= days; d++) {
+    var wd = new Date(view.y, view.m, d).getDay();
+    var cls = (wd === 0 || wd === 6) ? "we" : "";
+    html += "<th class='" + cls + "'>" + WK[wd] + "<br>" + d + "</th>";
+  }
+  html += "</tr></thead><tbody>";
+  if (!data.staff.length) {
+    html += "<tr><td class='name' colspan='" + (days + 1) + "'>Нет данных</td></tr>";
+  }
+  data.staff.forEach(function(s) {
+    html += "<tr><td class='name'>" + s.name + "</td>";
+    for (var d = 1; d <= days; d++) {
+      var wd = new Date(view.y, view.m, d).getDay();
+      var cls = (wd === 0 || wd === 6) ? "we" : "";
+      html += "<td class='" + cls + "'>" + dayDots(s.id, new Date(view.y, view.m, d)) + "</td>";
     }
-    return out;
-  }
-  var UNAV = sets(D.unavail), DUTY = sets(D.duties);
-  var VAC = {};
-  for (var i=0;i<D.vacations.length;i++){
-    var v = D.vacations[i];
-    var p1 = v.from.split('-'), p2 = v.to.split('-');
-    var y = +p1[0], m = +p1[1], d = +p1[2];
-    var end = key(+p2[0], +p2[1], +p2[2]);
-    var guard = 0;
-    while (guard++ < 400){
-      var kk = key(y,m,d);
-      (VAC[v.id] = VAC[v.id] || {})[kk] = true;
-      if (kk === end) break;
-      d++;
-      var n = new Date(y, m, 0).getDate();
-      if (d > n){ d = 1; m++; if (m > 12){ m = 1; y++; } }
-    }
-  }
+    html += "</tr>";
+  });
+  html += "</tbody>";
+  tbl.innerHTML = html;
+}
 
-  function renderGrid(){
-    if (!D.months.length){ return; }
-    var dm = dims(D.months[mIdx]);
-    document.getElementById('mlabel').textContent = MONTH_NAMES[dm.m-1] + ' ' + dm.y;
-    var html = '<table><thead><tr><th class="name">ФИО</th>';
-    var todayK = D.today ? D.today.slice(0,7) === D.months[mIdx] ? D.today : null : null;
-    for (var d=1; d<=dm.n; d++){
-      var w = wd(dm.y, dm.m, d);
-      var cls = 'day' + (w>=5 ? ' we' : '') + (todayK === key(dm.y,dm.m,d) ? ' today-col' : '');
-      html += '<th class="'+cls+'"><span class="wd">'+W[w]+'</span><span class="dn">'+d+'</span></th>';
-    }
-    html += '</tr></thead><tbody>';
-    for (var i=0;i<D.staff.length;i++){
-      var s = D.staff[i];
-      var uid = String(s.id);
-      html += '<tr><td class="name" title="'+s.name.replace(/"/g,'&quot;')+'">'+s.name+'</td>';
-      for (var d2=1; d2<=dm.n; d2++){
-        var kk = key(dm.y, dm.m, d2);
-        var w2 = wd(dm.y, dm.m, d2);
-        var cls2 = (w2>=5 ? ' we' : '') + (todayK === kk ? ' today-col' : '');
-        var st = '';
-        if (DUTY[uid] && DUTY[uid][kk]) st = '<span class="dot g" title="Дежурство"></span>';
-        else if ((UNAV[uid] && UNAV[uid][kk]) || (VAC[s.id] && VAC[s.id][kk]))
-          st = '<span class="dot r" title="Не может дежурить"></span>';
-        html += '<td class="'+cls2+'">'+st+'</td>';
-      }
-      html += '</tr>';
-    }
-    html += '</tbody></table>';
-    document.getElementById('grid-wrap').innerHTML = html;
-  }
+function load() {
+  var st = document.getElementById("status");
+  st.textContent = "Загрузка…";
+  var url = "/api/schedule?year=" + view.y + "&month=" + (view.m + 1);
+  fetch(url)
+    .then(function(r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(function(j) {
+      data = {
+        staff: j.staff || [],
+        duties: j.duties || {},
+        unavail: j.unavail || {},
+        vacations: j.vacations || []
+      };
+      st.textContent = "";
+      render();
+    })
+    .catch(function(e) {
+      st.textContent = "Нет связи с сервером";
+      render();
+    });
+}
 
-  function renderVac(){
-    var wrap = document.getElementById('vac-wrap');
-    if (!D.vacations.length){
-      wrap.innerHTML = '<div class="empty">Отпусков пока не записано.</div>';
-      return;
-    }
-    var sorted = D.vacations.slice().sort(function(a,b){ return a.from < b.from ? -1 : 1; });
-    var html = '<table class="vtable"><tr><th>Сотрудник</th><th>С</th><th>По</th><th>Дней</th></tr>';
-    for (var i=0;i<sorted.length;i++){
-      var v = sorted[i];
-      var f = v.from.split('-'), t2 = v.to.split('-');
-      var days = Math.round((new Date(+t2[0],+t2[1]-1,+t2[2]) - new Date(+f[0],+f[1]-1,+f[2]))/86400000) + 1;
-      html += '<tr><td>'+v.name+'</td><td>'+f[2]+'.'+f[1]+'.'+f[0]+'</td><td>'+
-              t2[2]+'.'+t2[1]+'.'+t2[0]+'</td><td>'+days+'</td></tr>';
-    }
-    html += '</table>';
-    wrap.innerHTML = html;
-  }
-
-  function updateNav(){
-    document.getElementById('prev').disabled = mIdx <= 0;
-    document.getElementById('next').disabled = mIdx >= D.months.length-1;
-  }
-
-  document.getElementById('prev').onclick = function(){ if (mIdx>0){ mIdx--; renderGrid(); updateNav(); } };
-  document.getElementById('next').onclick = function(){ if (mIdx<D.months.length-1){ mIdx++; renderGrid(); updateNav(); } };
-
-  var tabD = document.getElementById('tab-d'), tabV = document.getElementById('tab-v');
-  tabD.onclick = function(){
-    tabD.classList.add('active'); tabV.classList.remove('active');
-    document.getElementById('grid-wrap').hidden = false; document.getElementById('nav').hidden = false;
-    document.getElementById('vac-wrap').hidden = true;
-  };
-  tabV.onclick = function(){
-    tabV.classList.add('active'); tabD.classList.remove('active');
-    document.getElementById('grid-wrap').hidden = true; document.getElementById('nav').hidden = true;
-    document.getElementById('vac-wrap').hidden = false;
-  };
-
-  if (window.Telegram && Telegram.WebApp){
-    Telegram.WebApp.expand();
-    var tp = Telegram.WebApp.themeParams || {};
-    var map = {bg_color:'--bg', text_color:'--fg', hint_color:'--muted',
-               secondary_bg_color:'--card', link_color:'--accent'};
-    for (var k in map){
-      if (tp[k]) document.documentElement.style.setProperty(map[k], tp[k]);
-    }
-  }
-
-  if (!D.months.length || !D.staff.length){
-    document.getElementById('grid-wrap').innerHTML =
-      '<div class="empty">Пока нет данных. Сотрудники и отметки появятся, когда в группе начнут писать пожелания.</div>';
-    document.getElementById('nav').hidden = true;
-  } else {
-    renderGrid(); updateNav();
-  }
-  renderVac();
-})();
+load();
 </script>
 </body>
 </html>
