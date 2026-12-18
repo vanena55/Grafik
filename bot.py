@@ -4,24 +4,23 @@
 #  • группа: сотрудники пишут «не могу 6, 7 января», «в отпуск с 5 по 20»
 #  • мини-апп: /график — белый график, админ тапами ставит дежурства
 #  • админ-команды: /привязать, /дежурство, /удалить_сотрудника, /все ...
+#  • база хранится в постоянной папке data/ и ПЕРЕЖИВАЕТ деплои
 # ============================================================
-import os, re, json, sqlite3, hmac, hashlib, logging, threading
+import os, re, json, sqlite3, hmac, hashlib, logging, threading, shutil
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, unquote_plus
 
 import telebot
 from telebot import types
 
 # ---------------- настройки ----------------
-BOT_TOKEN  = os.environ.get("BOT_TOKEN", "")          # токен берётся из переменных окружения Bothost
-ADMIN_IDS  = [5090193802]                             # <- ваш ID вписан
-ADMIN_CODE = "kmxc2027"                               # код для /админ (заведующая добавляет себя сама)
-PORT       = int(os.environ.get("PORT", "3000"))      # порт мини-аппа
-WEBAPP_URL = os.environ.get("WEBAPP_URL", "")         # адрес мини-аппа (вписывается в панели)
-DB_NAME    = "schedule.db"
+BOT_TOKEN  = os.environ.get("BOT_TOKEN", "")
+ADMIN_IDS  = [5090193802]
+ADMIN_CODE = "kmxc2027"
+PORT       = int(os.environ.get("PORT", "3000"))
+WEBAPP_URL = os.environ.get("WEBAPP_URL", "")
 
-# штатный список отдела (23 человека)
 SEED_STAFF = [
     "Карапетян К.А.", "Баютина О.А.", "Билялов М.Ф.", "Гусаков А.Н.",
     "Евсеев А.В.", "Захарова Т.Д.", "Змысля Н.А.", "Зуев Д.В.",
@@ -33,6 +32,37 @@ SEED_STAFF = [
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("schedule")
+
+# ---------------- постоянное хранилище базы ----------------
+def _pick_db_path():
+    env = os.environ.get("DB_PATH", "")
+    if env:
+        return env
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    candidates = ["/app/data", os.path.join(script_dir, "data")]
+    for d in candidates:
+        try:
+            os.makedirs(d, exist_ok=True)
+            probe = os.path.join(d, ".write_test")
+            with open(probe, "w") as f: f.write("ok")
+            os.remove(probe)
+            return os.path.join(d, "schedule.db")
+        except Exception:
+            continue
+    return os.path.join(script_dir, "schedule.db")
+
+DB_NAME = _pick_db_path()
+
+# перенос старой базы (если она ещё жива рядом с кодом) в постоянное хранилище
+def _migrate_old_db():
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    old = os.environ.get("DB_PATH", "") or os.path.join(script_dir, "schedule.db")
+    if os.path.abspath(old) != os.path.abspath(DB_NAME) and os.path.exists(old) and not os.path.exists(DB_NAME):
+        try:
+            shutil.copy2(old, DB_NAME)
+            log.info("db: старая база перенесена в %s", DB_NAME)
+        except Exception as e:
+            log.warning("db: не удалось перенести старую базу: %s", e)
 
 # ---------------- база ----------------
 def q(sql, args=(), one=False):
@@ -57,13 +87,15 @@ def init_db():
     execq("""CREATE TABLE IF NOT EXISTS admins(tg_id INTEGER UNIQUE, created_at TEXT)""")
 
 def find_staff(name_part):
-    """Поиск без учёта регистра средствами Python — SQLite lower() не знает кириллицу."""
+    """Поиск фамилии без учёта регистра — корректно для кириллицы."""
     s = (name_part or "").strip().casefold()
     if not s: return []
-    rows = [dict(r) for r in q("SELECT id, name, tg_id FROM staff ORDER BY id")]
-    exact  = [r for r in rows if r["name"].casefold() == s]
-    if exact: return exact
-    return [r for r in rows if s in r["name"].casefold()]
+    rows = [dict(r) for r in q("SELECT * FROM staff ORDER BY id")]
+    hits = [r for r in rows if s in r["name"].casefold()]
+    if not hits:
+        tokens = [t for t in re.split(r"[\s.,]+", s) if t]
+        hits = [r for r in rows if all(t in r["name"].casefold() for t in tokens)]
+    return hits
 
 def staff_by_tg(tg_id):
     return q("SELECT * FROM staff WHERE tg_id=?", (tg_id,), one=True)
@@ -78,7 +110,7 @@ def esc(t):
 def today_iso():
     return date.today().isoformat()
 
-# ---------------- парсер дат (русские формулировки) ----------------
+# ---------------- парсер дат ----------------
 MONTHS = {
     "января":1,"январе":1,"январь":1,"янв":1,
     "февраля":2,"феврале":2,"февраль":2,"фев":2,
@@ -95,11 +127,9 @@ MONTHS = {
 }
 
 def _resolve_month(month_names):
-    """Месяц из текста, либо эвристика: числа меньше сегодняшнего — следующий месяц."""
     if month_names:
         return max(set(month_names), key=month_names.count)
-    t = date.today()
-    return t.month if True else t.month  # конкретные даты решаются в parse_dates
+    return date.today().month
 
 def _year_for(month, year_hint=None):
     if year_hint is not None:
@@ -110,20 +140,16 @@ def _year_for(month, year_hint=None):
     return t.year
 
 def parse_dates(text, year_hint=None):
-    """Парсит даты из свободного текста. Возвращает (list[date], найденный месяц|None)."""
     t = text.lower()
-    t = re.sub(r"[\u2010-\u2015]", "-", t)          # разные тире → дефис
+    t = re.sub(r"[\u2010-\u2015]", "-", t)
     dates, months_found = [], []
 
-    # 1) явные даты 02.01 / 06.01.2027
     for d, m, y in re.findall(r"\b(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?\b", t):
         month = int(m); year = int(y) + 2000 if y and int(y) < 100 else (int(y) if y else _year_for(month, year_hint))
         months_found.append(month)
-        for day in (int(d),):
-            try: dates.append(date(year, month, day))
-            except ValueError: pass
+        try: dates.append(date(year, month, int(d)))
+        except ValueError: pass
 
-    # 2) диапазон "с 5 по 20 июля", "5-20 июля", "6-7"
     for a, b, mon in re.findall(r"\b(?:с\s*)?(\d{1,2})\s*(?:по|—|-)\s*(\d{1,2})\s*(?:([а-яё]+))?\.?", t):
         month = None; year = None
         if mon and mon in MONTHS:
@@ -134,7 +160,6 @@ def parse_dates(text, year_hint=None):
                 try: dates.append(date(year, month, day))
                 except ValueError: pass
 
-    # 3) "6 января", "3,6,8 января", "января 6, 7"
     for pre, mon, body in re.findall(r"([а-яё\d,\s\-]*)?\b([а-яё]+)\s+([\d,\s\-]+)", t):
         if mon in MONTHS:
             month = MONTHS[mon]; months_found.append(month)
@@ -143,23 +168,18 @@ def parse_dates(text, year_hint=None):
                 try: dates.append(date(year, month, int(num)))
                 except ValueError: pass
 
-    # 4) просто числа "6, 7" (без месяца)
     plain_nums = re.findall(r"(?<![\d.])(\d{1,2})(?![\d.])", re.sub(r"20\d{2}", "", t))
     if not dates and plain_nums:
-        mth = _resolve_month({})  # без месяца в тексте
         tm = date.today()
-        # если все числа меньше сегодняшнего дня — считаем следующий месяц
-        month = tm.month if any(int(n) >= tm.day for n in plain_nums) and not any(months_found) else tm.month
         if all(int(n) < tm.day for n in plain_nums) and not months_found:
             month = tm.month % 12 + 1
-            year = _year_for(month, year_hint)
         else:
-            year = _year_for(month, year_hint)
+            month = _resolve_month([])
+        year = _year_for(month, year_hint)
         for num in plain_nums:
             try: dates.append(date(year, month, int(num)))
             except ValueError: pass
 
-    # очистка: уникальные, в разумных пределах (текущий год и +2 года)
     seen, out = set(), []
     for d in sorted(dates):
         if d not in seen and date.today().year - 1 <= d.year <= date.today().year + 2:
@@ -178,13 +198,29 @@ def confirm_keyboard(cb_data):
     kb.add(types.InlineKeyboardButton("✗ Отменить", callback_data=cb_data))
     return kb
 
+def apply_bot_commands():
+    """Перезаписывает меню команд — старые пункты шаблона исчезают."""
+    try:
+        bot.set_my_commands([
+            types.BotCommand("start", "помощь и список команд"),
+            types.BotCommand("я", "привязать себя к графику"),
+            types.BotCommand("график", "открыть график"),
+            types.BotCommand("немогу", "не могу дежурить: даты"),
+            types.BotCommand("могу", "снять запрет: даты"),
+            types.BotCommand("отпуск", "отпуск с … по …"),
+            types.BotCommand("все", "сводка по отделу"),
+            types.BotCommand("id", "ваш Telegram ID"),
+        ])
+        log.info("commands: меню обновлено")
+    except Exception as e:
+        log.warning("commands: не удалось обновить меню: %s", e)
+
 @bot.message_handler(commands=["start", "help"])
 def cmd_help(m):
     bot.send_message(m.chat.id,
         "📅 <b>График дежурств ОАиР КМХЦ</b>\n\n"
         "Пишите обычными словами (в группе или мне в личку):\n"
         "• <code>не могу 6, 7 января</code> — дни, когда не сможете дежурить\n"
-        "• <code>не ставить дежурства 2 января</code>\n"
         "• <code>в отпуск с 5 по 20 июля</code>\n"
         "• <code>могу 6 января</code> — снять запрет на эти дни\n\n"
         "Команды:\n"
@@ -197,7 +233,8 @@ def cmd_help(m):
         "<code>/дежурство Фамилия 03.01-08.01</code>\n"
         "<code>/привязать Фамилия</code> (reply на сообщение человека)\n"
         "<code>/удалить_сотрудника Имя</code>, <code>/удалить_немогу Имя даты</code>\n"
-        "<code>/админ КОД</code> — стать админом")
+        "<code>/админ КОД</code> — стать админом\n"
+        "<code>/бэкап</code> — скачать резервную копию базы")
 
 @bot.message_handler(commands=["id"])
 def cmd_id(m):
@@ -214,7 +251,6 @@ def cmd_admin(m):
 
 @bot.message_handler(commands=["я"])
 def cmd_link_me(m):
-    """Привязка своего аккаунта к фамилии из штатного списка."""
     arg = cmd_args(m)
     rows = find_staff(arg) if arg else []
     if len(rows) != 1:
@@ -252,14 +288,11 @@ def handle_unavail(m, kind):
         bot.reply_to(m, "Не понял даты. Пример: <code>не могу 6, 7 января</code> или <code>в отпуск с 5 по 20 июля</code>")
         return
     word = "не может" if kind == "busy" else "отпуск"
-    added = 0
     for d in dates:
         if not q("SELECT 1 FROM duties WHERE staff_id=? AND day=?", (person["id"], d.isoformat()), one=True):
             execq("INSERT INTO unavail(staff_id, day, kind, created_at) VALUES(?,?,?,?)",
                   (person["id"], d.isoformat(), kind, today_iso()))
-            added += 1
     d0, d1 = min(dates), max(dates)
-    n = (d1 - d0).days + 1 if len(dates) > 1 else 1
     txt = "✅ %s: %s на %s%s (%d дн.)" % (
         esc(person["name"]), word,
         d0.strftime("%d.%m.%Y") if d0 == d1 else "%s–%s" % (d0.strftime("%d.%m"), d1.strftime("%d.%m.%Y")),
@@ -303,12 +336,23 @@ def cmd_mogu(m):
 @bot.message_handler(commands=["график"])
 def cmd_schedule(m):
     if WEBAPP_URL:
-        url = WEBAPP_URL + ("&" if "?" in WEBAPP_URL else "?") + "uid=%d&name=%s" % (m.from_user.id, m.from_user.first_name or "")
+        sep = "&" if "?" in WEBAPP_URL else "?"
+        url = "%s%suid=%d" % (WEBAPP_URL, sep, m.from_user.id)
         kb = types.InlineKeyboardMarkup()
         kb.add(types.InlineKeyboardButton("📅 Открыть график", web_app=types.WebAppInfo(url=url)))
         bot.send_message(m.chat.id, "График дежурств:", reply_markup=kb)
     else:
         bot.send_message(m.chat.id, "Мини-апп ещё не настроен: в переменные окружения Bothost добавьте WEBAPP_URL.")
+
+@bot.message_handler(commands=["бэкап"])
+def cmd_backup(m):
+    if not is_admin(m.from_user.id):
+        bot.reply_to(m, "Только для админов."); return
+    try:
+        with open(DB_NAME, "rb") as f:
+            bot.send_document(m.chat.id, f, caption="Резервная копия базы %s" % today_iso())
+    except Exception as e:
+        bot.reply_to(m, "Не удалось отправить копию: %s" % e)
 
 @bot.message_handler(commands=["все"])
 def cmd_all(m):
@@ -334,7 +378,7 @@ def cmd_duty(m):
     mm = re.match(r"(.+?)\s+(.+)", arg)
     if not mm:
         bot.reply_to(m, "Пример: <code>/дежурство Обухов 03.01-08.01</code>"); return
-    rows = [r for r in find_staff(mm.group(1)) if len(find_staff(mm.group(1))) == 1] or find_staff(mm.group(1))
+    rows = find_staff(mm.group(1))
     if len(rows) != 1:
         bot.reply_to(m, "Укажите одну фамилию: <code>/дежурство Обухов 03.01-08.01</code>"); return
     person = rows[0]
@@ -356,7 +400,6 @@ def cmd_duty(m):
 
 @bot.message_handler(commands=["привязать"])
 def cmd_link_other(m):
-    """Админ: reply на сообщение человека: /привязать Обухов"""
     if not is_admin(m.from_user.id):
         bot.reply_to(m, "Только для админов."); return
     if not m.reply_to_message:
@@ -431,6 +474,7 @@ def validate_init_data(init_data):
         pairs = dict(p.split("=", 1) for p in init_data.split("&"))
         h = pairs.pop("hash", None)
         if not h: return None
+        pairs = {k: unquote_plus(v) for k, v in pairs.items()}
         data_check = "\n".join("%s=%s" % (k, pairs[k]) for k in sorted(pairs))
         secret = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
         calc = hmac.new(secret, data_check.encode(), hashlib.sha256).hexdigest()
@@ -440,35 +484,65 @@ def validate_init_data(init_data):
         return None
 
 def find_index_html():
-    for p in ("miniapp/index.html", "index.html"):
+    for p in ("miniapp/index.html", "index.html", "data/index.html"):
         if os.path.exists(p): return p
     return None
 
 def schedule_json(year, month):
     staff = [dict(r) for r in q("SELECT id, name, tg_id FROM staff ORDER BY id")]
     duties = {}
-    for r in q("SELECT staff_id, day FROM duties WHERE day LIKE ?", ("%04d-%02d-%02d" % (year, month, 0),)) if False else \
-             q("SELECT staff_id, day FROM duties"):
+    for r in q("SELECT staff_id, day FROM duties"):
         duties.setdefault(r["staff_id"], []).append(r["day"])
     unavail = {}
     for r in q("SELECT staff_id, day, kind FROM unavail"):
         unavail.setdefault(r["staff_id"], {}).setdefault(r["kind"], []).append(r["day"])
     admins = [r["tg_id"] for r in q("SELECT tg_id FROM admins")] + ADMIN_IDS
+    import calendar
     return {"year": year, "month": month,
-            "days": [date(year, month, d).isoformat() for d in range(1, __import__("calendar").monthrange(year, month)[1] + 1)],
+            "days": [date(year, month, d).isoformat() for d in range(1, calendar.monthrange(year, month)[1] + 1)],
             "staff": staff, "duties": duties, "unavail": unavail, "admins": admins}
 
+def extract_uid(body, query_string=""):
+    """Достаёт uid из тела запроса или адресной строки — запасной канал, если подписи нет."""
+    uid = None
+    try:
+        if isinstance(body, dict):
+            uid = body.get("uid") or body.get("userId") or None
+    except Exception:
+        pass
+    if not uid and query_string:
+        try:
+            qs = parse_qs(query_string)
+            if qs.get("uid"): uid = qs["uid"][0]
+        except Exception:
+            pass
+    try:
+        return int(uid) if uid else None
+    except Exception:
+        return None
+
 class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *a):  # тихие логи
+    def log_message(self, *a):
         pass
 
-    def _send(self, code, body, ctype="application/json; charset=utf-8"):
+    def _send(self, code, body, ctype="application/json; charset=utf-8", extra_headers=None):
         data = body if isinstance(body, bytes) else body.encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
+
+    def profile_payload(self, tg_id):
+        srow = staff_by_tg(tg_id)
+        return {"ok": True, "profile": {
+            "id": tg_id,
+            "name": (srow["name"] if srow else ""),
+            "admin": is_admin(tg_id) if tg_id else False,
+        }}
 
     def do_GET(self):
         u = urlparse(self.path)
@@ -479,45 +553,52 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(200, f.read(), "text/html; charset=utf-8")
             else:
                 self._send(200, "Мини-апп: файл index.html не найден в контейнере.", "text/plain; charset=utf-8")
-        elif u.path == "/api/me":
-            args = parse_qs(u.query)
-            uid = None
-            try: uid = int(args.get("uid", [None])[0])
-            except (TypeError, ValueError): pass
-            if not uid:
-                init = self.headers.get("X-Telegram-Init-Data") or ""
-                user = validate_init_data(init)
-                if user: uid = user.get("id")
-            row = staff_by_tg(uid) if uid else None
-            self._send(200, json.dumps({
-                "ok": True, "id": uid, "name": row["name"] if row else None,
-                "admin": is_admin(uid) if uid else False}, ensure_ascii=False))
         elif u.path == "/api/schedule":
             args = parse_qs(u.query)
             t = date.today()
             year = int(args.get("year", [t.year])[0]); month = int(args.get("month", [t.month])[0])
             self._send(200, json.dumps(schedule_json(year, month), ensure_ascii=False))
+        elif u.path == "/api/me":
+            qs = parse_qs(u.query)
+            uid = None
+            if qs.get("uid"):
+                try: uid = int(qs["uid"][0])
+                except Exception: uid = None
+            init = self.headers.get("X-Telegram-Init-Data") or ""
+            user = validate_init_data(init)
+            if not uid and user:
+                uid = user.get("id")
+            log.info("api/me: id=%s admin=%s", uid, bool(uid) and is_admin(uid))
+            self._send(200, json.dumps(self.profile_payload(uid), ensure_ascii=False))
         else:
             self._send(404, "404 page not found", "text/plain; charset=utf-8")
 
     def do_POST(self):
         u = urlparse(self.path)
-        if u.path not in ("/api/duty", "/api/toggle"):
+        if u.path not in ("/api/duty", "/api/toggle", "/api/set", "/api/me"):
             self._send(404, "404", "text/plain; charset=utf-8"); return
         try:
             length = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(length) or b"{}")
         except Exception:
             self._send(400, json.dumps({"error": "bad json"}, ensure_ascii=False)); return
+
+        if u.path == "/api/me":
+            uid = extract_uid(body, u.query)
+            if not uid:
+                init = self.headers.get("X-Telegram-Init-Data") or body.get("initData") or ""
+                user = validate_init_data(init)
+                uid = user.get("id") if user else None
+            log.info("api/me: id=%s admin=%s", uid, bool(uid) and is_admin(uid))
+            self._send(200, json.dumps(self.profile_payload(uid), ensure_ascii=False))
+            return
+
+        # профиль: подписанный initData, затем запасные каналы
         init = self.headers.get("X-Telegram-Init-Data") or body.get("initData") or ""
         user = validate_init_data(init)
-        tg_id = user.get("id") if user else None
-        if not tg_id:  # запасной канал: ID из ссылки/запроса, сверяем напрямую с админами
-            try: tg_id = int(body.get("uid") or parse_qs(urlparse(self.path).query).get("uid", [None])[0])
-            except (TypeError, ValueError): tg_id = None
+        tg_id = user.get("id") if user else extract_uid(body, u.query)
         if not tg_id:
-            self._send(401, json.dumps({"error": "Не удалось подтвердить права (перезагрузите мини-апп)."}, ensure_ascii=False)); return
-        log.info("api/toggle: id=%s admin=%s", tg_id, is_admin(tg_id))
+            self._send(401, json.dumps({"error": "Не удалось определить, кто вы. Откройте график кнопкой в боте."}, ensure_ascii=False)); return
         if not is_admin(tg_id):
             self._send(403, json.dumps({"error": "Назначать дежурства может только админ."}, ensure_ascii=False)); return
         try:
@@ -544,45 +625,19 @@ def start_web():
 
 # ---------------- наполнение базы ----------------
 def seed_staff():
-    """Добавляет сотрудников из штатного списка, если их ещё нет."""
+    _migrate_old_db()
     init_db()
     for name in SEED_STAFF:
         if not q("SELECT 1 FROM staff WHERE lower(name)=lower(?)", (name,)):
             execq("INSERT INTO staff(name, created_at) VALUES(?,?)", (name, today_iso()))
     for aid in ADMIN_IDS:
         execq("INSERT OR IGNORE INTO admins(tg_id, created_at) VALUES(?,?)", (aid, today_iso()))
-
-def set_commands():
-    kb = types.BotCommandScopeAllPrivateChats()
-    bot.set_my_commands([
-        types.BotCommand("start", "помощь и список команд"),
-        types.BotCommand("я", "привязать себя к графику"),
-        types.BotCommand("график", "открыть график"),
-        types.BotCommand("немогу", "не могу дежурить — даты"),
-        types.BotCommand("отпуск", "отпуск с … по …"),
-        types.BotCommand("могу", "снять запрет"),
-        types.BotCommand("все", "сводка по отделу"),
-        types.BotCommand("id", "ваш Telegram ID"),
-    ], scope=kb)
-    bot.set_my_commands([
-        types.BotCommand("start", "помощь и список команд"),
-        types.BotCommand("я", "привязать себя к графику"),
-        types.BotCommand("график", "открыть график"),
-        types.BotCommand("немогу", "не могу дежурить — даты"),
-        types.BotCommand("отпуск", "отпуск с … по …"),
-        types.BotCommand("могу", "снять запрет"),
-        types.BotCommand("все", "сводка по отделу"),
-        types.BotCommand("id", "ваш Telegram ID"),
-        types.BotCommand("дежурство", "админ: назначить дежурство"),
-        types.BotCommand("привязать", "админ: привязать сотрудника"),
-        types.BotCommand("админ", "стать админом по коду"),
-    ], scope=types.BotCommandScopeAllGroupChats())
+    log.info("db: база живёт в %s", DB_NAME)
 
 def main():
-    seed_staff()          # вызывается уже после всех определений — порядок важен
-    try: set_commands()   # затираем старое меню (assign, generate и пр.)
-    except Exception as e: log.warning("не удалось обновить меню: %s", e)
+    seed_staff()
     threading.Thread(target=start_web, daemon=True).start()
+    apply_bot_commands()
     log.info("bot: запущен")
     bot.infinity_polling(skip_pending=True, timeout=90)
 
