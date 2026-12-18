@@ -6,271 +6,291 @@
 <title>График дежурств</title>
 <style>
   * { box-sizing: border-box; }
-  body { font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; margin: 0; padding: 12px; background: #f4f6fa; color: #222; }
-  h1 { font-size: 26px; margin: 6px 0 14px; }
-  #banner { border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; font-size: 15px; }
-  .b-ok   { background: #e4f7e9; color: #1d6b32; }
-  .b-warn { background: #fdeaea; color: #a02828; }
-  .b-info { background: #eef1f6; color: #444; }
-  .tabs { display: flex; gap: 10px; margin-bottom: 14px; }
-  .tabs button { flex: 1; padding: 13px 0; border: 1px solid #cfd6e2; border-radius: 12px; background: #fff; font-size: 17px; color: #444; }
-  .tabs button.on { background: #1f7ae0; border-color: #1f7ae0; color: #fff; }
-  .nav { display: flex; align-items: center; gap: 14px; margin-bottom: 10px; }
-  .nav button { width: 46px; height: 46px; border-radius: 12px; border: 1px solid #cfd6e2; background: #fff; font-size: 18px; }
-  #mlabel { flex: 1; text-align: center; font-size: 21px; font-weight: 600; }
-  .legend { font-size: 14px; color: #333; margin-bottom: 8px; }
-  .dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; vertical-align: middle; margin-right: 4px; }
-  .dg { background: #35b45f; } .dr { background: #e33; } .sq { display:inline-block; width:12px; height:12px; border-radius:3px; background:#c7d2e4; vertical-align:middle; margin-right:4px; }
-  .row2 { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; gap: 10px; }
-  #hint { font-size: 14px; color: #555; }
-  #refresh { padding: 10px 16px; border-radius: 12px; border: 1px solid #cfd6e2; background: #fff; font-size: 15px; }
-  #norm { font-size: 15px; margin-bottom: 4px; }
-  #err { font-size: 14px; color: #b02020; min-height: 18px; margin-bottom: 6px; white-space: pre-line; }
-  .scroll { overflow-x: auto; background: #fff; border-radius: 12px; border: 1px solid #dde3ee; }
-  table { border-collapse: collapse; font-size: 14px; }
-  th, td { border: 1px solid #e4e9f2; padding: 6px 7px; text-align: center; min-width: 34px; }
-  th { background: #f2f5fb; font-weight: 600; }
-  th.rest, td.rest { background: #cdd7e8; }
-  th.hred { color: #d33; }
-  td.name { text-align: left; white-space: nowrap; position: sticky; left: 0; background: #fff; z-index: 2; min-width: 150px; max-width: 190px; overflow: hidden; text-overflow: ellipsis; }
-  th.nameh { position: sticky; left: 0; z-index: 3; text-align: left; min-width: 150px; }
-  th.hoursh, td.hours { background: #f2f5fb; font-weight: 600; min-width: 52px; }
-  td.hours.over { color: #d33; }
-  .cell { cursor: pointer; user-select: none; }
+  body { font-family: -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; margin: 0; background: #f4f6f9; color: #222; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 12px; }
+  h1 { font-size: 22px; margin: 10px 0 8px; }
+  .banner { border-radius: 10px; padding: 10px 14px; margin: 8px 0; font-size: 14px; }
+  .banner.ok   { background: #e3f6e6; color: #14532d; }
+  .banner.warn { background: #fff4d6; color: #7a5b00; }
+  .tabs { display: flex; gap: 10px; margin: 10px 0; }
+  .tab { flex: 1; text-align: center; padding: 12px; border-radius: 10px; border: 1px solid #d8dde5;
+         background: #fff; font-size: 16px; cursor: pointer; user-select: none; }
+  .tab.active { background: #1a73e8; border-color: #1a73e8; color: #fff; font-weight: 600; }
+  .monthbar { display: flex; align-items: center; justify-content: center; gap: 14px; margin: 10px 0; }
+  .monthbar .mlabel { font-size: 18px; font-weight: 600; min-width: 150px; text-align: center; }
+  .arrow { width: 40px; height: 40px; border-radius: 10px; border: 1px solid #d8dde5; background: #fff; font-size: 18px; cursor: pointer; }
+  .legend { font-size: 13px; color: #444; margin: 6px 0; }
+  .dot { display: inline-block; width: 11px; height: 11px; border-radius: 50%; vertical-align: -1px; margin-right: 4px; }
+  .dot.g { background: #2fa14e; } .dot.r { background: #e5484d; }
+  .hint { font-size: 13px; color: #666; margin: 4px 0 10px; }
+  .btnrow { display: flex; justify-content: flex-end; margin: 6px 0; }
+  .btn { padding: 9px 16px; border-radius: 10px; border: 1px solid #d8dde5; background: #fff; cursor: pointer; font-size: 14px; }
+  .tblwrap { overflow-x: auto; background: #fff; border-radius: 12px; padding: 4px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border: 1px solid #e6e9ee; text-align: center; padding: 0; font-size: 13px; }
+  th { padding: 7px 4px; background: #f8fafc; font-weight: 600; }
+  th.sat, th.sun { color: #c0262c; }
+  td.name { text-align: left; padding: 8px 10px; white-space: nowrap; font-weight: 500; min-width: 130px; }
+  td.name.mine { background: #fffbe8; }
+  td.cell { width: 30px; height: 34px; cursor: default; }
+  td.cell.weekend { background: #e9edf4; }
+  td.cell.holiday { background: #e9edf4; }
+  td.cell.work-sat { background: #fff; }
+  td.cell.can { cursor: pointer; }
+  td.cell .inner { width: 16px; height: 16px; border-radius: 50%; margin: 9px auto; }
+  .inner.g { background: #2fa14e; } .inner.r { background: #e5484d; }
+  td.hours { font-weight: 600; font-size: 12px; background: #f8fafc; min-width: 52px; }
+  td.hours.over { color: #c0262c; }
+  .norm { font-size: 13px; color: #555; margin: 8px 2px; }
+  #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+           background: #333; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 13px;
+           max-width: 88%; display: none; z-index: 50; text-align: center; }
+  .vacline { background: #fff; border-radius: 10px; padding: 10px 14px; margin: 6px 0; font-size: 14px; }
+  .vacline b { display: block; }
+  .vac-empty { color: #777; font-size: 14px; padding: 14px; }
 </style>
 </head>
 <body>
-<h1>График дежурств</h1>
-<div id="banner"></div>
-<div class="tabs">
-  <button id="tabDuty" class="on">Дежурства</button>
-  <button id="tabVac">Отпуска</button>
+<div class="wrap">
+  <h1>График дежурств</h1>
+  <div id="banner" class="banner warn">Загружаю профиль…</div>
+
+  <div class="tabs">
+    <div class="tab active" id="tab-dut">Дежурства</div>
+    <div class="tab" id="tab-vac">Отпуска</div>
+  </div>
+
+  <div id="view-dut">
+    <div class="monthbar">
+      <button class="arrow" onclick="shiftMonth(-1)">‹</button>
+      <div class="mlabel" id="mlabel"></div>
+      <button class="arrow" onclick="shiftMonth(1)">›</button>
+    </div>
+    <div class="legend"><span class="dot g"></span>дежурство&nbsp;&nbsp;&nbsp;<span class="dot r"></span>не может / отпуск</div>
+    <div class="hint" id="hint"></div>
+    <div class="btnrow"><button class="btn" onclick="loadAll()">⟳ Обновить</button></div>
+    <div class="norm" id="norm"></div>
+    <div class="tblwrap"><table id="tbl"></table></div>
+  </div>
+
+  <div id="view-vac" style="display:none">
+    <div class="btnrow"><button class="btn" onclick="loadAll()">⟳ Обновить</button></div>
+    <div id="vaclist"></div>
+    <div class="hint">Отпуск ставится текстом в чате с ботом: «в отпуск с 5 по 20 июля».</div>
+  </div>
 </div>
-<div class="nav">
-  <button id="prev">&lt;</button>
-  <div id="mlabel"></div>
-  <button id="next">&gt;</button>
-</div>
-<div class="legend" id="legend"></div>
-<div class="row2">
-  <div id="hint">Назначать может только админ</div>
-  <button id="refresh">↻ Обновить</button>
-</div>
-<div id="norm"></div>
-<div id="err"></div>
-<div class="scroll"><table id="tbl"></table></div>
+<div id="toast"></div>
 
 <script>
-(function(){
-  "use strict";
-  var qs = new URLSearchParams(location.search);
-  var UID = qs.get("uid") || "";
-  var me = null, data = null, tab = "duty";
-  var y, m;
+// ---- праздники (производственный календарь) ----
+var HOLIDAYS = {
+  2026: ["2026-01-01","2026-01-02","2026-01-03","2026-01-04","2026-01-05","2026-01-06","2026-01-07","2026-01-08",
+         "2026-02-23","2026-03-09","2026-05-01","2026-05-11","2026-06-12","2026-11-03","2026-11-04","2026-12-31"],
+  2027: ["2027-01-01","2027-01-02","2027-01-03","2027-01-04","2027-01-05","2027-01-06","2027-01-07","2027-01-08",
+         "2027-02-22","2027-02-23","2027-03-08","2027-05-03","2027-05-10","2027-06-14","2027-11-04","2027-11-05","2027-12-31"]
+};
+var WORK_SATS = { "2027-02-20": true };
+var MONTHS = ["январь","февраль","март","апрель","май","июнь","июль","август","сентябрь","октябрь","ноябрь","декабрь"];
 
-  // ---- производственный календарь ----
-  var HOL = {
-    2026: new Set(["2026-01-01","2026-01-02","2026-01-03","2026-01-04","2026-01-05","2026-01-06","2026-01-07","2026-01-08","2026-01-09",
-                   "2026-02-23","2026-03-09","2026-05-01","2026-05-11","2026-06-12","2026-11-04","2026-12-31"]),
-    2027: new Set(["2027-01-01","2027-01-02","2027-01-03","2027-01-04","2027-01-05","2027-01-06","2027-01-07","2027-01-08",
-                   "2027-02-22","2027-02-23","2027-03-08","2027-05-03","2027-05-10","2027-06-14","2027-11-04","2027-11-05","2027-12-31"])
-  };
-  // рабочие субботы (переносы): обычный рабочий день
-  var WORKSAT = new Set(["2027-02-20"]);
+var state = { year: new Date().getFullYear(), month: new Date().getMonth() + 1,
+              data: null, me: null };
 
-  function isRest(iso){
-    if (WORKSAT.has(iso)) return false;
-    var d = new Date(iso + "T00:00:00");
-    var yy = d.getFullYear();
-    if (HOL[yy] && HOL[yy].has(iso)) return true;
-    var dow = d.getDay();
-    return dow === 0 || dow === 6;
+function qs(name) {
+  var m = new RegExp('[?&]' + name + '=([^&]*)').exec(location.search);
+  return m ? decodeURIComponent(m[1]) : null;
+}
+var UID = qs('uid') || null;
+
+function toast(msg, ms) {
+  var t = document.getElementById('toast');
+  t.textContent = msg; t.style.display = 'block';
+  clearTimeout(t._h);
+  t._h = setTimeout(function(){ t.style.display = 'none'; }, ms || 3500);
+}
+
+function isWeekend(d) { var w = new Date(d + 'T00:00:00').getDay(); return w === 0 || w === 6; }
+function isHoliday(d) {
+  var hol = (HOLIDAYS[d.slice(0,4)] || []).indexOf(d) >= 0;
+  return hol && !WORK_SATS[d];
+}
+function isWorkSat(d) { return !!WORK_SATS[d]; }
+function hoursFor(d) { return (isWeekend(d) || isHoliday(d)) ? 24 : 16; }
+
+function loadAll() {
+  var p1 = fetch('/api/schedule?year=' + state.year + '&month=' + state.month).then(function(r){ return r.json(); });
+  var p2 = fetch('/api/me' + (UID ? '?uid=' + UID : '')).then(function(r){ return r.json(); });
+  Promise.all([p1, p2]).then(function(rs) {
+    state.data = rs[0]; state.me = (rs[1] && rs[1].profile) ? rs[1].profile : null;
+    render();
+  }).catch(function(){ toast('Не удалось загрузить график. Проверьте связь.'); });
+}
+
+function shiftMonth(d) {
+  var m = state.month + d;
+  if (m < 1) { m = 12; state.year--; }
+  if (m > 12) { m = 1; state.year++; }
+  state.month = m;
+  loadAll();
+}
+
+function render() {
+  var me = state.me, data = state.data;
+  var admin = !!(me && me.admin);
+  var myStaffId = (me && me.staff_id) ? me.staff_id : null;
+  var b = document.getElementById('banner');
+  if (me && me.name) {
+    b.className = 'banner ok';
+    b.textContent = 'Вы: ' + me.name + ' — ' + (admin ? 'админ ✅' : 'сотрудник');
+  } else if (me && me.id) {
+    b.className = 'banner warn';
+    b.textContent = 'Вы не привязаны к строке графика. Отправьте боту команду: /я Фамилия';
+  } else {
+    b.className = 'banner warn';
+    b.textContent = 'Профиль не определён — откройте график кнопкой в боте.';
   }
-  function hoursFor(iso){ return isRest(iso) ? 24 : 16; }
+  document.getElementById('hint').textContent = admin
+    ? 'Вы админ — тапайте клетки: зелёное — дежурство, красное — запрет.'
+    : (myStaffId ? 'Тапайте клетки в своей строке (она подсвечена) — отмечайте дни, когда не можете дежурить. Дежурства ставит админ.'
+                 : 'Привяжите себя через бота (/я Фамилия), чтобы отмечать дни в своей строке.');
+  document.getElementById('mlabel').textContent = MONTHS[state.month - 1] + ' ' + state.year;
+  renderTable(admin, myStaffId);
+  renderNorm();
+  renderVac();
+}
 
-  var MON_G = ["Января","Февраля","Марта","Апреля","Мая","Июня","Июля","Августа","Сентября","Октября","Ноября","Декабря"];
-  var MON_N = ["Январь","Февраль","Март","Апрель","Май","Июнь","Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"];
-
-  function fmtH(h){ return (Math.round(h*10)/10).toFixed(1).replace(".", ","); }
-
-  function norm(){
-    if (!data || !data.days) return 0;
-    var wd = 0;
-    for (var i = 0; i < data.days.length; i++) if (!isRest(data.days[i])) wd++;
-    return wd * 7.8;
+function renderTable(admin, myStaffId) {
+  var data = state.data;
+  var tbl = document.getElementById('tbl');
+  var days = data.days;
+  var head = '<tr><th style="text-align:left">Сотрудник</th>';
+  for (var i = 0; i < days.length; i++) {
+    var d = days[i], w = new Date(d + 'T00:00:00').getDay();
+    var cls = isHoliday(d) ? 'sat' : (w === 0 || w === 6 ? 'sat' : (w === 1 ? '' : ''));
+    if (w === 6 || w === 0 || isHoliday(d)) cls = 'sat';
+    head += '<th class="' + cls + '">' + parseInt(d.slice(8)) + '</th>';
   }
-
-  // ---- профиль ----
-  function loadMe(){
-    fetch("/api/me?uid=" + encodeURIComponent(UID))
-      .then(function(r){ return r.json(); })
-      .then(function(j){
-        if (j && j.profile && j.profile.id) me = j.profile; else me = null;
-        renderChrome();
-      })
-      .catch(function(){ me = null; renderChrome(); });
-  }
-
-  // ---- данные ----
-  function load(){
-    fetch("/api/schedule?year=" + y + "&month=" + (m + 1))
-      .then(function(r){ return r.json(); })
-      .then(function(j){ data = j; y = j.year; m = j.month - 1; setErr(""); renderAll(); })
-      .catch(function(){ setErr("Не удалось загрузить график. Проверьте связь и нажмите «Обновить»."); });
-  }
-
-  function setErr(t){
-    var e = document.getElementById("err");
-    e.textContent = t || "";
-    if (t) { clearTimeout(setErr._t); setErr._t = setTimeout(function(){ e.textContent = ""; }, 8000); }
-  }
-
-  function renderChrome(){
-    var b = document.getElementById("banner"), h = document.getElementById("hint");
-    if (!me) {
-      b.className = "b-warn";
-      b.textContent = "Telegram не передал профиль — откройте график кнопкой в боте";
-      h.textContent = "Назначать может только админ";
-    } else if (me.admin) {
-      b.className = "b-ok";
-      b.textContent = "Вы: " + (me.name || "не привязан") + " (ID " + me.id + ") — админ \u2705";
-      h.textContent = "Вы админ — тапайте клетки";
-    } else {
-      b.className = "b-info";
-      b.textContent = "Вы: " + (me.name || "не привязан") + " — просмотр";
-      h.textContent = "Назначать может только админ";
+  head += '<th>Часы</th></tr>';
+  var rows = '';
+  var staffList = data.staff;
+  for (var s = 0; s < staffList.length; s++) {
+    var st = staffList[s];
+    var mine = (st.id === myStaffId);
+    rows += '<tr><td class="name' + (mine ? ' mine' : '') + '">' + st.name + (mine ? ' ← вы' : '') + '</td>';
+    var hours = 0;
+    var dutySet = {}, busySet = {}, vacSet = {};
+    (data.duties[st.id] || []).forEach(function(d){ dutySet[d] = 1; });
+    ((data.unavail[st.id] || {}).busy || []).forEach(function(d){ busySet[d] = 1; });
+    ((data.unavail[st.id] || {}).vac  || []).forEach(function(d){ vacSet[d] = 1; });
+    for (var i = 0; i < days.length; i++) {
+      var d = days[i];
+      var we = isWeekend(d) || isHoliday(d);
+      var cls = 'cell' + (we ? (isWorkSat(d) ? ' work-sat' : ' weekend') : '');
+      var inner = '', can = false;
+      if (dutySet[d]) { inner = 'g'; hours += hoursFor(d); }
+      else if (busySet[d] || vacSet[d]) { inner = 'r'; }
+      if (admin || (mine && !dutySet[d])) can = true;
+      rows += '<td class="' + cls + (can && !inner ? ' can' : '') + '"' +
+              (can ? ' onclick="tap(' + st.id + ',\'' + d + '\')"' : '') + '>' +
+              (inner ? '<div class="inner ' + inner + '"></div>' : '') + '</td>';
     }
-    document.getElementById("legend").innerHTML =
-      '<span class="dot dg"></span>дежурство&nbsp;&nbsp;<span class="dot dr"></span>' +
-      (tab === "duty" ? "не может / отпуск" : "отпуск") +
-      '&nbsp;&nbsp;<span class="sq"></span>выходной или праздник';
+    var over = hours > normMinutes(state.year, state.month) / 60;
+    rows += '<td class="hours' + (over ? ' over' : '') + '">' + (hours ? hours + ' ч' : '') + '</td></tr>';
   }
+  tbl.innerHTML = head + rows;
+}
 
-  function renderAll(){
-    renderChrome();
-    document.getElementById("mlabel").textContent = MON_G[m] + " " + y;
-    var n = norm();
-    document.getElementById("norm").textContent = "Норма месяца (39-час. неделя): " + fmtH(n) + " ч";
-
-    var tbl = document.getElementById("tbl");
-    tbl.innerHTML = "";
-
-    var thead = document.createElement("thead");
-    var hr = document.createElement("tr");
-    var th0 = document.createElement("th");
-    th0.className = "nameh"; th0.textContent = "Сотрудник";
-    hr.appendChild(th0);
-    var days = data.days || [];
-    for (var i = 0; i < days.length; i++){
-      var iso = days[i];
-      var th = document.createElement("th");
-      var dnum = parseInt(iso.slice(8, 10), 10);
-      th.textContent = dnum;
-      if (isRest(iso)) { th.classList.add("rest"); th.classList.add("hred"); }
-      hr.appendChild(th);
-    }
-    var thh = document.createElement("th");
-    thh.className = "hoursh"; thh.textContent = "Часы";
-    hr.appendChild(thh);
-    thead.appendChild(hr);
-    tbl.appendChild(thead);
-
-    var tbody = document.createElement("tbody");
-    var staff = data.staff || [];
-    for (var s = 0; s < staff.length; s++){
-      var st = staff[s];
-      var tr = document.createElement("tr");
-      var td0 = document.createElement("td");
-      td0.className = "name"; td0.textContent = st.name; td0.title = st.name;
-      tr.appendChild(td0);
-
-      var dset = {};
-      (data.duties[st.id] || []).forEach(function(d){ dset[d] = 1; });
-      var bset = {};
-      ((data.unavail[st.id] || {}).busy || []).forEach(function(d){ bset[d] = 1; });
-      var vset = {};
-      ((data.unavail[st.id] || {}).vac || []).forEach(function(d){ vset[d] = 1; });
-
-      var hours = 0;
-      for (var k = 0; k < days.length; k++){
-        var iso2 = days[k];
-        var td = document.createElement("td");
-        if (isRest(iso2)) td.classList.add("rest");
-        td.classList.add("cell");
-        if (dset[iso2]) hours += hoursFor(iso2);
-
-        var show = tab === "duty" ? (dset[iso2] || bset[iso2] || vset[iso2]) : (vset[iso2] || bset[iso2]);
-        if (show){
-          var sp = document.createElement("span");
-          sp.className = "dot dr";
-          if (tab === "duty" && dset[iso2] && !bset[iso2] && !vset[iso2]) sp.className = "dot dg";
-          td.appendChild(sp);
-        }
-        (function(stid, iso){
-          td.addEventListener("click", function(){ tapCell(stid, iso); });
-        })(st.id, iso2);
-        tr.appendChild(td);
-      }
-
-      var tdh = document.createElement("td");
-      tdh.className = "hours" + (hours > n ? " over" : "");
-      tdh.textContent = fmtH(hours);
-      tr.appendChild(tdh);
-      tbody.appendChild(tr);
-    }
-    tbl.appendChild(tbody);
+function normMinutes(year, month) {
+  // рабочие дни × 7,8 ч
+  var n = new Date(year, month, 0).getDate(), workdays = 0;
+  for (var i = 1; i <= n; i++) {
+    var d = year + '-' + String(month).padStart(2, '0') + '-' + String(i).padStart(2, '0');
+    if (isWeekend(d) && !isWorkSat(d)) continue;
+    if (isHoliday(d)) continue;
+    workdays++;
   }
+  return Math.round(workdays * 7.8 * 10) / 10;
+}
 
-  function tapCell(stid, iso){
-    if (tab === "vac"){
-      setErr("Отпуска вносятся сообщениями в чат: «в отпуск с 5 по 20 июля».");
-      return;
+function renderNorm() {
+  var h = normMinutes(state.year, state.month);
+  document.getElementById('norm').textContent = 'Норма месяца (39-час. неделя): ' + h.toFixed(1).replace('.', ',') + ' ч';
+}
+
+function renderVac() {
+  var data = state.data, list = document.getElementById('vaclist');
+  var byStaff = {};
+  for (var sid in (data.unavail || {})) {
+    var vac = (data.unavail[sid] || {}).vac || [];
+    if (vac.length) byStaff[sid] = vac;
+  }
+  var names = {};
+  data.staff.forEach(function(s){ names[s.id] = s.name; });
+  var lines = [];
+  for (var sid in byStaff) {
+    var days = byStaff[sid].slice().sort();
+    // склеить в диапазоны
+    var ranges = [], cur0 = null, cur1 = null;
+    for (var i = 0; i < days.length; i++) {
+      var dt = new Date(days[i] + 'T00:00:00');
+      if (cur1 && (dt - cur1) === 86400000) { cur1 = dt; }
+      else { if (cur0) ranges.push([cur0, cur1]); cur0 = dt; cur1 = dt; }
     }
-    if (!me || !me.admin){
-      setErr("Назначать может только админ.");
-      return;
-    }
-    fetch("/api/toggle", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ uid: UID ? Number(UID) : me.id, staff_id: stid, day: iso })
-    }).then(function(r){
-      return r.json().then(function(j){ return { status: r.status, j: j }; });
-    }).then(function(res){
-      if (res.status !== 200 || !res.j.ok){
-        setErr(res.j.error || "Сервер не принял отметку.");
+    if (cur0) ranges.push([cur0, cur1]);
+    ranges.forEach(function(r) {
+      var t = (r[0].getDate() + '.' + (r[0].getMonth() + 1));
+      if (r[1] - r[0] > 0) t += ' – ' + r[1].getDate() + '.' + (r[1].getMonth() + 1) + '.' + r[1].getFullYear();
+      else t += '.' + r[0].getFullYear();
+      lines.push('<div class="vacline"><b>' + (names[sid] || '') + '</b>' + t + '</div>');
+    });
+  }
+  list.innerHTML = lines.length ? lines.join('') : '<div class="vac-empty">Отпусков на этот месяц нет.</div>';
+}
+
+function tap(staffId, day) {
+  var payload = { uid: UID, staff_id: staffId, day: day };
+  if (window.Telegram && Telegram.WebApp && Telegram.WebApp.initData) payload.initData = Telegram.WebApp.initData;
+  fetch('/api/toggle', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }).then(function(r) { return r.json().then(function(j){ return { code: r.status, body: j }; }); })
+    .then(function(res) {
+      if (!res.body || !res.body.ok) {
+        toast((res.body && res.body.error) ? res.body.error : 'Не удалось: код ' + res.code);
         return;
       }
-      var arr = data.duties[stid] || (data.duties[stid] = []);
-      var idx = arr.indexOf(iso);
-      if (res.j.duty && idx < 0) arr.push(iso);
-      if (!res.j.duty && idx >= 0) arr.splice(idx, 1);
-      setErr("");
-      renderAll();
-    }).catch(function(){ setErr("Сеть недоступна — отметка не сохранена."); });
-  }
+      var d = state.data, sid = String(staffId);
+      d.duties[sid] = d.duties[sid] || [];
+      d.unavail[sid] = d.unavail[sid] || { busy: [], vac: [] };
+      d.unavail[sid].busy = d.unavail[sid].busy || []; d.unavail[sid].vac = d.unavail[sid].vac || [];
+      if (res.body.duty) {
+        if (d.duties[sid].indexOf(day) < 0) d.duties[sid].push(day);
+        d.unavail[sid].busy = d.unavail[sid].busy.filter(function(x){ return x !== day; });
+        toast('✅ Дежурство отмечено');
+      } else if (res.body.unavail === 'busy') {
+        d.unavail[sid].busy.push(day);
+        toast('🚫 Отмечено «не могу»');
+      } else {
+        d.duties[sid] = d.duties[sid].filter(function(x){ return x !== day; });
+        d.unavail[sid].busy = d.unavail[sid].busy.filter(function(x){ return x !== day; });
+        d.unavail[sid].vac  = d.unavail[sid].vac.filter(function(x){ return x !== day; });
+        toast('↩️ Отметка снята');
+      }
+      render();
+    })
+    .catch(function(){ toast('Сервер не ответил. Попробуйте ещё раз.'); });
+}
 
-  // ---- события ----
-  document.getElementById("prev").addEventListener("click", function(){
-    m--; if (m < 0){ m = 11; y--; } load();
-  });
-  document.getElementById("next").addEventListener("click", function(){
-    m++; if (m > 11){ m = 0; y++; } load();
-  });
-  document.getElementById("refresh").addEventListener("click", function(){ loadMe(); load(); });
-  document.getElementById("tabDuty").addEventListener("click", function(){
-    tab = "duty"; this.classList.add("on"); document.getElementById("tabVac").classList.remove("on"); renderAll();
-  });
-  document.getElementById("tabVac").addEventListener("click", function(){
-    tab = "vac"; this.classList.add("on"); document.getElementById("tabDuty").classList.remove("on"); renderAll();
-  });
+// вкладки
+document.getElementById('tab-dut').onclick = function() {
+  this.classList.add('active'); document.getElementById('tab-vac').classList.remove('active');
+  document.getElementById('view-dut').style.display = ''; document.getElementById('view-vac').style.display = 'none';
+};
+document.getElementById('tab-vac').onclick = function() {
+  this.classList.add('active'); document.getElementById('tab-dut').classList.remove('active');
+  document.getElementById('view-vac').style.display = ''; document.getElementById('view-dut').style.display = 'none';
+};
 
-  // ---- старт ----
-  var now = new Date();
-  y = now.getFullYear(); m = now.getMonth();
-  loadMe();
-  load();
-})();
+loadAll();
 </script>
 </body>
 </html>

@@ -2,8 +2,8 @@
 # ============================================================
 #  ГРАФИК ОАиР КМХЦ — бот дежурств и отпусков
 #  • группа: сотрудники пишут «не могу 6, 7 января», «в отпуск с 5 по 20»
-#  • мини-апп: /график — белый график, админ тапами ставит дежурства
-#  • админ-команды: /привязать, /дежурство, /удалить_сотрудника, /все ...
+#  • мини-апп: админ тапает любые клетки, сотрудник — СВОЮ строку
+#    (красная точка «не могу»); чат-команды продолжают работать
 #  • база хранится в постоянной папке data/ и ПЕРЕЖИВАЕТ деплои
 # ============================================================
 import os, re, json, sqlite3, hmac, hashlib, logging, threading, shutil
@@ -53,7 +53,6 @@ def _pick_db_path():
 
 DB_NAME = _pick_db_path()
 
-# перенос старой базы (если она ещё жива рядом с кодом) в постоянное хранилище
 def _migrate_old_db():
     script_dir = os.path.dirname(os.path.abspath(__file__))
     old = os.environ.get("DB_PATH", "") or os.path.join(script_dir, "schedule.db")
@@ -189,10 +188,6 @@ def parse_dates(text, year_hint=None):
 # ---------------- бот ----------------
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML")
 
-MAIN_KB = types.ReplyKeyboardMarkup(resize_keyboard=True)
-MAIN_KB.add(types.KeyboardButton("📅 Открыть график"), types.KeyboardButton("📊 Сводка"))
-MAIN_KB.add(types.KeyboardButton("ℹ️ Помощь"))
-
 def cmd_args(m):
     parts = m.text.split(maxsplit=1)
     return parts[1].strip() if len(parts) > 1 else ""
@@ -203,17 +198,16 @@ def confirm_keyboard(cb_data):
     return kb
 
 def apply_bot_commands():
-    """Перезаписывает меню команд — старые пункты шаблона исчезают."""
     try:
         bot.set_my_commands([
             types.BotCommand("start", "помощь и список команд"),
-            types.BotCommand("schedule", "открыть график"),
-            types.BotCommand("unavail", "не могу дежурить: даты"),
-            types.BotCommand("available", "снять запрет: даты"),
-            types.BotCommand("vacation", "отпуск с … по …"),
-            types.BotCommand("all", "сводка по отделу"),
+            types.BotCommand("я", "привязать себя к графику"),
+            types.BotCommand("график", "открыть график"),
+            types.BotCommand("немогу", "не могу дежурить: даты"),
+            types.BotCommand("могу", "снять запрет: даты"),
+            types.BotCommand("отпуск", "отпуск с … по …"),
+            types.BotCommand("все", "сводка по отделу"),
             types.BotCommand("id", "ваш Telegram ID"),
-            types.BotCommand("backup", "резервная копия базы"),
         ])
         log.info("commands: меню обновлено")
     except Exception as e:
@@ -223,30 +217,29 @@ def apply_bot_commands():
 def cmd_help(m):
     bot.send_message(m.chat.id,
         "📅 <b>График дежурств ОАиР КМХЦ</b>\n\n"
-        "Пишите обычными словами (в группе или мне в личку):\n"
-        "• <code>не могу 6, 7 января</code> — дни, когда не сможете дежурить\n"
-        "• <code>в отпуск с 5 по 20 июля</code>\n"
-        "• <code>могу 6 января</code> — снять запрет на эти дни\n\n"
+        "Два способа отметить «не могу» — выбирайте любой:\n"
+        "1) Написать в чат: <code>не могу 6, 7 января</code>\n"
+        "2) Открыть график кнопкой 📅 и тапнуть свою строку — клетка станет красной\n\n"
+        "• <code>в отпуск с 5 по 20 июля</code> — только через чат\n"
+        "• <code>могу 6 января</code> — снять запрет\n\n"
         "Команды:\n"
         "<code>/я Фамилия</code> — привязать себя к строке графика (один раз)\n"
         "<code>/график</code> — открыть график в мини-аппе\n"
-        "<code>/немогу даты</code>, <code>/отпуск с … по …</code> — то же самое командой\n"
         "<code>/все</code> — сводка по всем\n"
         "<code>/id</code> — ваш Telegram ID\n\n"
         "<i>Админам:</i>\n"
+        "Тапы в графике: зелёные — дежурство, красные — запрет (у любой строки)\n"
         "<code>/дежурство Фамилия 03.01-08.01</code>\n"
         "<code>/привязать Фамилия</code> (reply на сообщение человека)\n"
         "<code>/удалить_сотрудника Имя</code>, <code>/удалить_немогу Имя даты</code>\n"
         "<code>/админ КОД</code> — стать админом\n"
-        "<code>/бэкап</code> — скачать резервную копию базы\n\n"
-        "<i>Команды можно вводить и по-русски (/график), и латиницей (/schedule) — меню показывает латинские, потому что Telegram не принимает кириллицу в меню команд.</i>",
-        reply_markup=MAIN_KB)
+        "<code>/бэкап</code> — скачать резервную копию базы")
 
 @bot.message_handler(commands=["id"])
 def cmd_id(m):
     bot.reply_to(m, "Ваш Telegram ID: <code>%d</code>" % m.from_user.id)
 
-@bot.message_handler(commands=["админ", "admin"])
+@bot.message_handler(commands=["админ"])
 def cmd_admin(m):
     arg = cmd_args(m)
     if arg == ADMIN_CODE:
@@ -274,13 +267,14 @@ def cmd_link_me(m):
         bot.reply_to(m, "Вы уже записаны как <b>%s</b>." % esc(old["name"]))
         return
     execq("UPDATE staff SET tg_id=? WHERE id=?", (m.from_user.id, r["id"]))
-    bot.reply_to(m, "✅ Теперь вы в графике как <b>%s</b>." % esc(r["name"]))
+    bot.reply_to(m, "✅ Теперь вы в графике как <b>%s</b>.\n"
+                    "Открыть график: /график — в своей строке можно тапать дни «не могу»." % esc(r["name"]))
 
-@bot.message_handler(commands=["немогу", "не_могу", "unavail"])
+@bot.message_handler(commands=["немогу", "не_могу"])
 def cmd_nemogu(m):
     handle_unavail(m, "busy")
 
-@bot.message_handler(commands=["отпуск", "vacation"])
+@bot.message_handler(commands=["отпуск"])
 def cmd_otpusk(m):
     handle_unavail(m, "vac")
 
@@ -319,7 +313,7 @@ def cb_cancel(c):
     except Exception:
         pass
 
-@bot.message_handler(commands=["могу", "available"])
+@bot.message_handler(commands=["могу"])
 def cmd_mogu(m):
     person = staff_by_tg(m.from_user.id)
     if not person:
@@ -339,7 +333,7 @@ def cmd_mogu(m):
     else:
         bot.reply_to(m, "На эти дни запретов и не было. Назначить дежурство может админ — тапом в графике: /график")
 
-@bot.message_handler(commands=["график", "schedule"])
+@bot.message_handler(commands=["график"])
 def cmd_schedule(m):
     if WEBAPP_URL:
         sep = "&" if "?" in WEBAPP_URL else "?"
@@ -350,7 +344,7 @@ def cmd_schedule(m):
     else:
         bot.send_message(m.chat.id, "Мини-апп ещё не настроен: в переменные окружения Bothost добавьте WEBAPP_URL.")
 
-@bot.message_handler(commands=["бэкап", "backup"])
+@bot.message_handler(commands=["бэкап"])
 def cmd_backup(m):
     if not is_admin(m.from_user.id):
         bot.reply_to(m, "Только для админов."); return
@@ -360,7 +354,7 @@ def cmd_backup(m):
     except Exception as e:
         bot.reply_to(m, "Не удалось отправить копию: %s" % e)
 
-@bot.message_handler(commands=["все", "all"])
+@bot.message_handler(commands=["все"])
 def cmd_all(m):
     rows = q("""SELECT s.name,
                 (SELECT group_concat(substr(day,9,2), ', ') FROM duties d WHERE d.staff_id=s.id) AS duties,
@@ -376,7 +370,7 @@ def cmd_all(m):
     bot.send_message(m.chat.id, "\n".join(lines[:60]) if len(lines) > 1 else "Пока ничего не отмечено.")
 
 # ---------- админские ----------
-@bot.message_handler(commands=["дежурство", "duty"])
+@bot.message_handler(commands=["дежурство"])
 def cmd_duty(m):
     if not is_admin(m.from_user.id):
         bot.reply_to(m, "Только для админов."); return
@@ -404,7 +398,7 @@ def cmd_duty(m):
         min(dates).strftime("%d.%m.%Y") if len(dates) == 1 else "%s–%s" % (min(dates).strftime("%d.%m"), max(dates).strftime("%d.%m.%Y")),
         len(dates)))
 
-@bot.message_handler(commands=["привязать", "link"])
+@bot.message_handler(commands=["привязать"])
 def cmd_link_other(m):
     if not is_admin(m.from_user.id):
         bot.reply_to(m, "Только для админов."); return
@@ -430,7 +424,7 @@ def cmd_link_other(m):
         execq("UPDATE staff SET tg_id=? WHERE id=?", (target.id, r["id"]))
         bot.reply_to(m, "✅ Привязан: <b>%s</b> → %s" % (esc(r["name"]), esc(target.first_name or "")))
 
-@bot.message_handler(commands=["удалить_сотрудника", "del_staff"])
+@bot.message_handler(commands=["удалить_сотрудника"])
 def cmd_del_staff(m):
     if not is_admin(m.from_user.id):
         bot.reply_to(m, "Только для админов."); return
@@ -441,7 +435,7 @@ def cmd_del_staff(m):
     execq("DELETE FROM staff WHERE id=?", (rows[0]["id"],))
     bot.reply_to(m, "🗑 Строка «%s» удалена." % esc(rows[0]["name"]))
 
-@bot.message_handler(commands=["удалить_немогу", "del_unavail"])
+@bot.message_handler(commands=["удалить_немогу"])
 def cmd_del_unavail(m):
     if not is_admin(m.from_user.id):
         bot.reply_to(m, "Только для админов."); return
@@ -464,13 +458,6 @@ def cmd_del_unavail(m):
 
 @bot.message_handler(content_types=["text"])
 def cmd_text(m):
-    raw = m.text.strip()
-    if raw == "📅 Открыть график":
-        cmd_schedule(m); return
-    if raw == "📊 Сводка":
-        cmd_all(m); return
-    if raw == "ℹ️ Помощь":
-        cmd_help(m); return
     t = m.text.strip().lower()
     if re.match(r"^(не ставить|не могу|немогу|не_могу)", t):
         handle_unavail(m, "busy")
@@ -482,7 +469,6 @@ def cmd_text(m):
 
 # ---------------- мини-апп (веб-сервер) ----------------
 def validate_init_data(init_data):
-    """Проверка подписи Telegram WebApp initData. Возвращает dict пользователя или None."""
     try:
         pairs = dict(p.split("=", 1) for p in init_data.split("&"))
         h = pairs.pop("hash", None)
@@ -516,7 +502,6 @@ def schedule_json(year, month):
             "staff": staff, "duties": duties, "unavail": unavail, "admins": admins}
 
 def extract_uid(body, query_string=""):
-    """Достаёт uid из тела запроса или адресной строки — запасной канал, если подписи нет."""
     uid = None
     try:
         if isinstance(body, dict):
@@ -554,6 +539,7 @@ class Handler(BaseHTTPRequestHandler):
         return {"ok": True, "profile": {
             "id": tg_id,
             "name": (srow["name"] if srow else ""),
+            "staff_id": (srow["id"] if srow else None),
             "admin": is_admin(tg_id) if tg_id else False,
         }}
 
@@ -612,24 +598,42 @@ class Handler(BaseHTTPRequestHandler):
         tg_id = user.get("id") if user else extract_uid(body, u.query)
         if not tg_id:
             self._send(401, json.dumps({"error": "Не удалось определить, кто вы. Откройте график кнопкой в боте."}, ensure_ascii=False)); return
-        if not is_admin(tg_id):
-            self._send(403, json.dumps({"error": "Назначать дежурства может только админ."}, ensure_ascii=False)); return
+        admin = is_admin(tg_id)
         try:
             staff_id = int(body.get("staff_id") or body.get("staffId"))
             day = str(body.get("day"))
             datetime.strptime(day, "%Y-%m-%d")
         except Exception:
             self._send(400, json.dumps({"error": "Неверные данные."}, ensure_ascii=False)); return
-        u_row = q("SELECT kind FROM unavail WHERE staff_id=? AND day=?", (staff_id, day), one=True)
+        srow = q("SELECT * FROM staff WHERE id=?", (staff_id,), one=True)
+        if not srow:
+            self._send(400, json.dumps({"error": "Сотрудник не найден."}, ensure_ascii=False)); return
+        own = (srow["tg_id"] == tg_id)
+        if not admin and not own:
+            self._send(403, json.dumps({
+                "error": "Это не ваша строка. Дежурства ставит админ; тапать «не могу» можно только в своей строке."},
+                ensure_ascii=False)); return
+        u_row = q("SELECT id, kind FROM unavail WHERE staff_id=? AND day=?", (staff_id, day), one=True)
         if u_row:
-            self._send(409, json.dumps({"error": "На этот день уже стоит «%s». Сначала уберите запись." %
-                                        ("отпуск" if u_row["kind"] == "vac" else "не может")}, ensure_ascii=False)); return
+            # тап по красной клетке — снять запрет (свой или админский)
+            execq("DELETE FROM unavail WHERE id=?", (u_row["id"],))
+            self._send(200, json.dumps({"ok": True, "duty": False, "unavail": None}, ensure_ascii=False))
+            return
         if q("SELECT 1 FROM duties WHERE staff_id=? AND day=?", (staff_id, day), one=True):
+            if not admin:
+                self._send(409, json.dumps({
+                    "error": "Здесь дежурство — его назначил админ. Чтобы убрать, попросите админа."}, ensure_ascii=False)); return
             execq("DELETE FROM duties WHERE staff_id=? AND day=?", (staff_id, day))
-            self._send(200, json.dumps({"ok": True, "duty": False}, ensure_ascii=False))
+            self._send(200, json.dumps({"ok": True, "duty": False, "unavail": None}, ensure_ascii=False))
         else:
-            execq("INSERT OR IGNORE INTO duties(staff_id, day) VALUES(?,?)", (staff_id, day))
-            self._send(200, json.dumps({"ok": True, "duty": True}, ensure_ascii=False))
+            if not admin:
+                execq("INSERT INTO unavail(staff_id, day, kind, created_at) VALUES(?,?,?,?)",
+                      (staff_id, day, "busy", today_iso()))
+                log.info("self-toggle: %s (id=%s) отмечает «не могу» на %s", srow["name"], staff_id, day)
+                self._send(200, json.dumps({"ok": True, "duty": False, "unavail": "busy"}, ensure_ascii=False))
+            else:
+                execq("INSERT OR IGNORE INTO duties(staff_id, day) VALUES(?,?)", (staff_id, day))
+                self._send(200, json.dumps({"ok": True, "duty": True, "unavail": None}, ensure_ascii=False))
 
 def start_web():
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
