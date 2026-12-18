@@ -215,6 +215,17 @@ def apply_bot_commands():
     except Exception as e:
         log.warning("commands: не удалось обновить меню: %s", e)
 
+
+def send_start_keyboard(chat_id):
+    """Нижняя клавиатура с быстрой кнопкой графика — висит постоянно."""
+    kb = types.ReplyKeyboardMarkup(resize_keyboard=True, is_persistent=True)
+    kb.add(types.KeyboardButton("📅 Открыть график"))
+    kb.add(types.KeyboardButton("📊 Сводка"), types.KeyboardButton("ℹ️ Помощь"))
+    try:
+        bot.send_message(chat_id, "Кнопки под полем ввода — быстрый доступ к графику:", reply_markup=kb)
+    except Exception as e:
+        log.warning("keyboard: не отправилась: %s", e)
+
 @bot.message_handler(commands=["start", "help"])
 def cmd_help(m):
     bot.send_message(m.chat.id,
@@ -235,6 +246,7 @@ def cmd_help(m):
         "<code>/удалить_сотрудника Имя</code>, <code>/удалить_немогу Имя даты</code>\n"
         "<code>/админ КОД</code> — стать админом\n"
         "<code>/бэкап</code> — скачать резервную копию базы")
+    send_start_keyboard(m.chat.id)
 
 @bot.message_handler(commands=["id"])
 def cmd_id(m):
@@ -459,6 +471,12 @@ def cmd_del_unavail(m):
 @bot.message_handler(content_types=["text"])
 def cmd_text(m):
     t = m.text.strip().lower()
+    if "открыть график" in t:
+        cmd_schedule(m); return
+    if "сводка" in t:
+        cmd_all(m); return
+    if "помощь" in t or t == "ℹ️ помощь":
+        cmd_help(m); return
     if re.match(r"^(не ставить|не могу|немогу|не_могу)", t):
         handle_unavail(m, "busy")
     elif re.match(r"^могу\b", t):
