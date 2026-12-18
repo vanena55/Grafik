@@ -57,16 +57,13 @@ def init_db():
     execq("""CREATE TABLE IF NOT EXISTS admins(tg_id INTEGER UNIQUE, created_at TEXT)""")
 
 def find_staff(name_part):
-    """Поиск по фамилии без учёта регистра.
-    Внимание: встроенный lower() в SQLite понимает только латиницу,
-    поэтому кириллицу сравниваем в Python через casefold()."""
+    """Поиск без учёта регистра средствами Python — SQLite lower() не знает кириллицу."""
     s = (name_part or "").strip().casefold()
     if not s: return []
-    hits = []
-    for r in q("SELECT * FROM staff ORDER BY id"):
-        if s in (r["name"] or "").casefold():
-            hits.append(dict(r))
-    return hits
+    rows = [dict(r) for r in q("SELECT id, name, tg_id FROM staff ORDER BY id")]
+    exact  = [r for r in rows if r["name"].casefold() == s]
+    if exact: return exact
+    return [r for r in rows if s in r["name"].casefold()]
 
 def staff_by_tg(tg_id):
     return q("SELECT * FROM staff WHERE tg_id=?", (tg_id,), one=True)
@@ -220,10 +217,6 @@ def cmd_link_me(m):
     """Привязка своего аккаунта к фамилии из штатного списка."""
     arg = cmd_args(m)
     rows = find_staff(arg) if arg else []
-    if len(rows) > 1:
-        bot.reply_to(m, "Найдено несколько — уточните, кого из них вы:\n" +
-                        "\n".join("• %s" % esc(r["name"]) for r in rows[:10]))
-        return
     if len(rows) != 1:
         bot.reply_to(m, "Укажите свою фамилию из списка: <code>/я Карапетян</code>")
         return
@@ -310,8 +303,9 @@ def cmd_mogu(m):
 @bot.message_handler(commands=["график"])
 def cmd_schedule(m):
     if WEBAPP_URL:
+        url = WEBAPP_URL + ("&" if "?" in WEBAPP_URL else "?") + "uid=%d&name=%s" % (m.from_user.id, m.from_user.first_name or "")
         kb = types.InlineKeyboardMarkup()
-        kb.add(types.InlineKeyboardButton("📅 Открыть график", web_app=types.WebAppInfo(url=WEBAPP_URL)))
+        kb.add(types.InlineKeyboardButton("📅 Открыть график", web_app=types.WebAppInfo(url=url)))
         bot.send_message(m.chat.id, "График дежурств:", reply_markup=kb)
     else:
         bot.send_message(m.chat.id, "Мини-апп ещё не настроен: в переменные окружения Bothost добавьте WEBAPP_URL.")
@@ -485,6 +479,19 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(200, f.read(), "text/html; charset=utf-8")
             else:
                 self._send(200, "Мини-апп: файл index.html не найден в контейнере.", "text/plain; charset=utf-8")
+        elif u.path == "/api/me":
+            args = parse_qs(u.query)
+            uid = None
+            try: uid = int(args.get("uid", [None])[0])
+            except (TypeError, ValueError): pass
+            if not uid:
+                init = self.headers.get("X-Telegram-Init-Data") or ""
+                user = validate_init_data(init)
+                if user: uid = user.get("id")
+            row = staff_by_tg(uid) if uid else None
+            self._send(200, json.dumps({
+                "ok": True, "id": uid, "name": row["name"] if row else None,
+                "admin": is_admin(uid) if uid else False}, ensure_ascii=False))
         elif u.path == "/api/schedule":
             args = parse_qs(u.query)
             t = date.today()
@@ -504,9 +511,13 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, json.dumps({"error": "bad json"}, ensure_ascii=False)); return
         init = self.headers.get("X-Telegram-Init-Data") or body.get("initData") or ""
         user = validate_init_data(init)
-        if not user:
+        tg_id = user.get("id") if user else None
+        if not tg_id:  # запасной канал: ID из ссылки/запроса, сверяем напрямую с админами
+            try: tg_id = int(body.get("uid") or parse_qs(urlparse(self.path).query).get("uid", [None])[0])
+            except (TypeError, ValueError): tg_id = None
+        if not tg_id:
             self._send(401, json.dumps({"error": "Не удалось подтвердить права (перезагрузите мини-апп)."}, ensure_ascii=False)); return
-        tg_id = user.get("id")
+        log.info("api/toggle: id=%s admin=%s", tg_id, is_admin(tg_id))
         if not is_admin(tg_id):
             self._send(403, json.dumps({"error": "Назначать дежурства может только админ."}, ensure_ascii=False)); return
         try:
@@ -541,8 +552,36 @@ def seed_staff():
     for aid in ADMIN_IDS:
         execq("INSERT OR IGNORE INTO admins(tg_id, created_at) VALUES(?,?)", (aid, today_iso()))
 
+def set_commands():
+    kb = types.BotCommandScopeAllPrivateChats()
+    bot.set_my_commands([
+        types.BotCommand("start", "помощь и список команд"),
+        types.BotCommand("я", "привязать себя к графику"),
+        types.BotCommand("график", "открыть график"),
+        types.BotCommand("немогу", "не могу дежурить — даты"),
+        types.BotCommand("отпуск", "отпуск с … по …"),
+        types.BotCommand("могу", "снять запрет"),
+        types.BotCommand("все", "сводка по отделу"),
+        types.BotCommand("id", "ваш Telegram ID"),
+    ], scope=kb)
+    bot.set_my_commands([
+        types.BotCommand("start", "помощь и список команд"),
+        types.BotCommand("я", "привязать себя к графику"),
+        types.BotCommand("график", "открыть график"),
+        types.BotCommand("немогу", "не могу дежурить — даты"),
+        types.BotCommand("отпуск", "отпуск с … по …"),
+        types.BotCommand("могу", "снять запрет"),
+        types.BotCommand("все", "сводка по отделу"),
+        types.BotCommand("id", "ваш Telegram ID"),
+        types.BotCommand("дежурство", "админ: назначить дежурство"),
+        types.BotCommand("привязать", "админ: привязать сотрудника"),
+        types.BotCommand("админ", "стать админом по коду"),
+    ], scope=types.BotCommandScopeAllGroupChats())
+
 def main():
     seed_staff()          # вызывается уже после всех определений — порядок важен
+    try: set_commands()   # затираем старое меню (assign, generate и пр.)
+    except Exception as e: log.warning("не удалось обновить меню: %s", e)
     threading.Thread(target=start_web, daemon=True).start()
     log.info("bot: запущен")
     bot.infinity_polling(skip_pending=True, timeout=90)

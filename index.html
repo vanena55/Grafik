@@ -1,184 +1,231 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>График дежурств ОАиР КМХЦ</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<title>График дежурств</title>
 <style>
-:root{--g:#22a04a;--r:#e03131}
-*{box-sizing:border-box}
-body{font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;margin:0;padding:12px;background:#fff;color:#111}
-h1{font-size:22px;margin:6px 0 10px}
-.status{padding:10px 12px;border-radius:10px;font-size:14px;margin-bottom:12px}
-.ok{background:#e6f7ec;color:#187736}
-.warn{background:#ffe3e3;color:#c22a2a}
-.info{background:#eef3fb;color:#2b4a77}
-.tabs{display:flex;gap:10px;margin-bottom:12px}
-.tab{flex:1;padding:12px;border-radius:12px;border:1px solid #d6dbe1;background:#fff;font-size:16px;cursor:pointer}
-.tab.active{background:#1c7ed6;border-color:#1c7ed6;color:#fff}
-.nav{display:flex;align-items:center;justify-content:center;gap:14px;margin-bottom:8px}
-.nav button{padding:8px 14px;border-radius:10px;border:1px solid #d6dbe1;background:#fff;font-size:16px;cursor:pointer}
-#mLabel{font-size:18px;font-weight:600;min-width:130px;text-align:center}
-.legend{font-size:13px;color:#444;margin-bottom:10px}
-.legend .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin:0 4px 0 12px}
-.dotG{background:var(--g)}.dotR{background:var(--r)}
-.toolbar{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
-.toolbar .note{color:#888;font-size:13px}
-.toolbar button{padding:8px 12px;border-radius:10px;border:1px solid #d6dbe1;background:#fff;font-size:14px;cursor:pointer}
-#norm{font-size:13px;color:#444;margin-bottom:8px}
-.wrap{overflow-x:auto;border:1px solid #e3e6ea;border-radius:10px}
-table{border-collapse:collapse;min-width:780px}
-th,td{border:1px solid #e3e6ea;padding:6px 4px;text-align:center;font-size:13px;min-width:27px}
-th{background:#f1f5f9}
-th.we{color:#c22a2a}
-td.name,th.name{min-width:125px;text-align:left;padding-left:8px;font-weight:500}
-td.cell{cursor:default}
-td.cell.act{cursor:pointer}
-td.cell.g{background:var(--g)}
-td.cell.g::after{content:"";display:block;width:12px;height:12px;border-radius:50%;background:#fff;margin:0 auto}
-td.cell.r{background:var(--r)}
-td.cell.r::after{content:"";display:block;width:12px;height:12px;border-radius:50%;background:#fff;margin:0 auto}
-td.hours{font-weight:600;min-width:48px}
-td.hours.over{color:#c22a2a}
-.msg{padding:10px;border-radius:10px;background:#eef3fb;color:#2b4a77;margin-top:10px;display:none;font-size:14px}
-.msg.warn{background:#ffe3e3;color:#c22a2a}
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "Segoe UI", Roboto, sans-serif; margin: 0; padding: 12px; background: #fff; color: #111; }
+  h1 { font-size: 22px; margin: 4px 0 12px; }
+  #status { border-radius: 10px; padding: 10px 12px; font-size: 14px; margin-bottom: 10px; }
+  .ok  { background: #e8f7ec; color: #1b7a37; }
+  .err { background: #fdecec; color: #b3261e; }
+  .msg { border-radius: 10px; padding: 8px 12px; font-size: 13px; margin-bottom: 10px; display: none; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 14px; }
+  .tabs button { flex: 1; padding: 12px; font-size: 16px; border: 1px solid #ccc; border-radius: 10px; background: #fff; color: #333; }
+  .tabs button.on { background: #1a73e8; border-color: #1a73e8; color: #fff; font-weight: 600; }
+  .nav { display: flex; align-items: center; justify-content: center; gap: 14px; margin-bottom: 8px; }
+  .nav button { width: 40px; height: 40px; border-radius: 10px; border: 1px solid #ccc; background: #fff; font-size: 16px; }
+  .nav b { font-size: 18px; }
+  .legend { font-size: 13px; margin: 6px 0; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+  .bar { display: flex; align-items: center; justify-content: space-between; margin: 8px 0; font-size: 13px; color: #555; }
+  .bar button { padding: 8px 14px; border-radius: 10px; border: 1px solid #ccc; background: #fff; font-size: 14px; }
+  .wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: max-content; min-width: 100%; }
+  th, td { border: 1px solid #e2e2e2; padding: 6px 8px; text-align: center; font-size: 13px; min-width: 30px; }
+  th { background: #f4f6f8; font-weight: 600; }
+  th.we { color: #c0392b; }
+  td.name { text-align: left; white-space: nowrap; min-width: 120px; font-weight: 500; }
+  td.cell { cursor: default; }
+  td.cell.can { cursor: pointer; }
+  td.cell.can:hover { background: #eef4ff; }
+  .g, .r { border-radius: 50%; width: 16px; height: 16px; margin: 0 auto; }
+  .g { background: #34a853; } .r { background: #e53935; }
+  td.hours { font-weight: 600; white-space: nowrap; }
+  td.hours.over { color: #b3261e; }
+  .norm { font-size: 13px; color: #555; margin: 8px 0; }
 </style>
 </head>
 <body>
 <h1>График дежурств</h1>
-<div id="status" class="status info">Загрузка…</div>
+<div id="status" class="err">Загрузка…</div>
+<div id="msg" class="msg err"></div>
+
 <div class="tabs">
-  <button id="tabDuty" class="tab active">Дежурства</button>
-  <button id="tabVac" class="tab">Отпуска</button>
+  <button id="tab-duty" class="on">Дежурства</button>
+  <button id="tab-vac">Отпуска</button>
 </div>
+
 <div class="nav">
-  <button id="prev">&#8249;</button><div id="mLabel"></div><button id="next">&#8250;</button>
+  <button id="prev">&#10094;</button>
+  <b id="month-name"></b>
+  <button id="next">&#10095;</button>
 </div>
-<div class="legend"><span class="dot dotG"></span>дежурство <span class="dot dotR"></span>не может / отпуск</div>
-<div class="toolbar">
-  <span class="note" id="note">Назначать может только админ</span>
+
+<div class="legend">
+  <span class="dot" style="background:#34a853"></span>дежурство&nbsp;&nbsp;
+  <span class="dot" style="background:#e53935"></span>не может / отпуск
+</div>
+
+<div class="bar">
+  <span id="who-hint">Назначать может только админ</span>
   <button id="refresh">&#8635; Обновить</button>
 </div>
-<div id="norm"></div>
-<div class="wrap"><table id="tbl"></table></div>
-<div id="msg" class="msg"></div>
+<div class="norm" id="norm"></div>
+
+<div class="wrap">
+  <table id="tbl"></table>
+</div>
+
 <script>
-var MONTHS_GEN=["января","февраля","марта","апреля","мая","июня","июля","августа","сентября","октября","ноября","декабря"];
-var cur=new Date(); var mode="duty"; var data=null; var isAdmin=false;
-function $(id){return document.getElementById(id);}
-function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c];});}
-function fmtH(n){return (Math.round(n*10)/10).toString().replace(".",",");}
+(function () {
+  var ME = { id: null, name: null, admin: false };
+  var MODE = "duty";
+  var DATA = null;
+  var MONTHS = ["январь","февраль","март","апрель","май","июнь","июль",
+                "август","сентябрь","октябрь","ноябрь","декабрь"];
+  var MONTHS_GEN = ["января","февраля","марта","апреля","мая","июня","июля",
+                "августа","сентября","октября","ноября","декабря"];
+  var now = new Date();
+  var CUR = { y: now.getFullYear(), m: now.getMonth() + 1 };
 
-var T=null;
-try{ T=window.Telegram&&window.Telegram.WebApp?window.Telegram.WebApp:null; if(T){T.expand();} }catch(e){}
+  // --- определеяем, кто мы: ссылка → память браузера → сервер → Telegram ---
+  function detectMe(next) {
+    var p = new URLSearchParams(location.search);
+    var uid = parseInt(p.get("uid"), 10) || null;
+    var saved = null;
+    try { saved = JSON.parse(localStorage.getItem("me") || "null"); } catch (e) {}
+    if (uid && saved && saved.id !== uid) saved = null;
+    if (saved && saved.id) { ME = saved; renderStatus(); return next(); }
+    if (uid) { ME.id = uid; }
+    var tgUser = (window.Telegram && Telegram.WebApp && Telegram.WebApp.initDataUnsafe) ?
+                 Telegram.WebApp.initDataUnsafe.user : null;
+    if (!ME.id && tgUser && tgUser.id) ME.id = tgUser.id;
+    if (!ME.name && tgUser && tgUser.first_name) ME.name = tgUser.first_name;
+    // спрашиваем сервер для верности
+    fetch("/api/me?uid=" + (ME.id || "")).then(function (r) { return r.json(); }).catch(function () { return null; })
+      .then(function (j) {
+        if (j && j.ok) {
+          if (j.id) ME.id = j.id;
+          if (j.name) ME.name = j.name;
+          ME.admin = !!j.admin;
+        }
+        try { localStorage.setItem("me", JSON.stringify(ME)); } catch (e) {}
+        renderStatus(); next();
+      });
+  }
 
-var myId=0, myName="";
-try{ var u=T&&T.initDataUnsafe&&T.initDataUnsafe.user;
-     if(u&&u.id){ myId=u.id; myName=[u.first_name,u.last_name].filter(Boolean).join(" "); } }catch(e){}
-if(!myId){ myId=parseInt(new URLSearchParams(location.search).get("uid")||"0"); }
-
-function setStatus(text,cls){ var el=$("status"); el.textContent=text; el.className="status "+(cls||"info"); }
-function showMsg(text,cls){ var el=$("msg"); el.textContent=text; el.style.display="block"; el.className="msg"+(cls?" "+cls:""); }
-
-function renderStatus(){
-  if(!myId){ setStatus("Telegram не передал профиль — откройте график кнопкой в боте.","warn"); return; }
-  setStatus("Вы: "+(myName||"пользователь")+" (ID "+myId+") — "+(isAdmin?"админ \u2705":"не админ"), isAdmin?"ok":"info");
-  $("note").textContent = isAdmin ? "Вы админ — тапайте клетки" : "Назначать может только админ";
-}
-
-async function apiMe(){
-  if(!myId) return;
-  try{
-    var r=await fetch("/api/me?uid="+myId,{cache:"no-store"});
-    var j=await r.json();
-    if(j&&j.ok){
-      if(j.profile&&j.profile.id){ myId=j.profile.id; if(j.profile.name) myName=j.profile.name; }
-      if(typeof j.is_admin==="boolean") isAdmin=j.is_admin;
+  function renderStatus() {
+    var el = document.getElementById("status");
+    if (ME.id && ME.admin) {
+      el.className = "ok";
+      el.textContent = "Вы: " + (ME.name || "сотрудник") + " (ID " + ME.id + ") — админ ✅";
+      document.getElementById("who-hint").textContent = "Вы админ — тапайте клетки";
+    } else if (ME.id) {
+      el.className = "err";
+      el.textContent = "Telegram не передал профиль — откройте график кнопкой в боте";
+      document.getElementById("who-hint").textContent = "Назначать может только админ";
+    } else {
+      el.className = "err";
+      el.textContent = "Сервер не сообщил профиль — проверьте, что открыли график кнопкой в боте.";
     }
-  }catch(e){}
-}
+  }
 
-async function load(){
-  var y=cur.getFullYear(), m=cur.getMonth()+1;
-  setStatus("Загрузка…","info");
-  try{
-    var r=await fetch("/api/schedule?year="+y+"&month="+m,{cache:"no-store"});
-    data=await r.json();
-    if(!isAdmin && Array.isArray(data.admins)) isAdmin=data.admins.indexOf(myId)>=0;
-    renderStatus(); render();
-  }catch(e){ setStatus("Не удалось загрузить график: "+e,"warn"); }
-}
+  function flash(text, ok) {
+    var el = document.getElementById("msg");
+    el.textContent = text;
+    el.className = "msg " + (ok ? "ok" : "err");
+    el.style.display = "block";
+    setTimeout(function () { el.style.display = "none"; }, 5000);
+  }
 
-function render(){
-  if(!data) return;
-  var days=data.days||[], dim=days.length, i, d, wd, s;
-  var head="<tr><th class='name'>Сотрудник</th>";
-  for(i=0;i<dim;i++){ wd=new Date(days[i]).getDay(); head+="<th"+((wd===0||wd===6)?" class='we'":"")+">"+(i+1)+"</th>"; }
-  head+="<th>Часы</th></tr>";
-  var mapDuty={}, mapBusy={}, mapVac={};
-  (data.staff||[]).forEach(function(s){
-    var dl=(data.duties||{})[String(s.id)]||[];
-    mapDuty[s.id]=new Set(dl);
-    var un=(data.unavail||{})[String(s.id)]||{};
-    mapBusy[s.id]=new Set(un.busy||[]);
-    mapVac[s.id]=new Set(un.vac||[]);
-  });
-  var norm=0;
-  days.forEach(function(d){ wd=new Date(d).getDay(); if(wd>=1&&wd<=5) norm+=7.8; });
-  $("norm").textContent="Норма месяца (39-час. неделя): "+fmtH(norm)+" ч";
-  $("mLabel").textContent=MONTHS_GEN[cur.getMonth()]+" "+cur.getFullYear();
-  var body="";
-  (data.staff||[]).forEach(function(s){
-    var row="<tr><td class='name'>"+esc(s.name)+"</td>", hours=0;
-    for(var i=0;i<dim;i++){
-      d=days[i]; wd=new Date(d).getDay();
-      var cls="cell";
-      if(mapDuty[s.id].has(d)){ cls+=" g"; hours+=((wd===0||wd===6)?24:16); }
-      else if(mapBusy[s.id].has(d)||mapVac[s.id].has(d)){ cls+=" r"; }
-      row+="<td class='"+cls+"' data-sid='"+s.id+"' data-day='"+d+"'></td>";
+  // --- загрузка графика ---
+  function load() {
+    document.getElementById("month-name").textContent = MONTHS[CUR.m - 1] + " " + CUR.y;
+    fetch("/api/schedule?year=" + CUR.y + "&month=" + CUR.m)
+      .then(function (r) { return r.json(); })
+      .then(function (j) { DATA = j; draw(); })
+      .catch(function () { flash("Не удалось загрузить график — потяните вниз или нажмите «Обновить»", false); });
+  }
+
+  function dayType(iso) { // 16 ч будни, 24 ч выходные
+    var d = new Date(iso + "T12:00:00");
+    var w = d.getDay(); // 0=вс, 6=сб
+    return (w === 0 || w === 6) ? 24 : 16;
+  }
+
+  function draw() {
+    if (!DATA) return;
+    var nDays = DATA.days.length;
+    var normDays = 0;
+    DATA.days.forEach(function (iso) { if (dayType(iso) === 16) normDays++; });
+    var norm = (normDays * 7.8).toFixed(1).replace(".", ",");
+    document.getElementById("norm").textContent =
+      "Норма месяца (39-час. неделя): " + norm + " ч";
+
+    var t = "<tr><th>Сотрудник</th>";
+    for (var d = 1; d <= nDays; d++) {
+      var dt = new Date(CUR.y, CUR.m - 1, d);
+      t += "<th" + ((dt.getDay() === 0 || dt.getDay() === 6) ? ' class="we"' : "") + ">" + d + "</th>";
     }
-    row+="<td class='hours"+(hours>norm?" over":"")+"'>"+(hours?fmtH(hours):"")+"</td></tr>";
-    body+=row;
-  });
-  $("tbl").innerHTML=head+body;
-  if(isAdmin){
-    document.querySelectorAll("td.cell").forEach(function(td){
-      td.classList.add("act");
-      td.addEventListener("click",function(){ onTap(td); });
+    t += "<th>Часы</th></tr>";
+
+    DATA.staff.forEach(function (s) {
+      var row = "<tr><td class='name'>" + esc(s.name) + "</td>";
+      var hours = 0;
+      for (var d = 1; d <= nDays; d++) {
+        var iso = CUR.y + "-" + pad(CUR.m) + "-" + pad(d);
+        var duty = (DATA.duties[s.id] || []).indexOf(iso) >= 0;
+        var un = DATA.unavail[s.id] || {};
+        var busy = (un.busy || []).indexOf(iso) >= 0;
+        var vac  = (un.vac  || []).indexOf(iso) >= 0;
+        if (duty) hours += dayType(iso);
+        var inner = duty ? "<div class='g'></div>" : (vac || busy) ? "<div class='r'></div>" : "";
+        var cls = "cell" + (ME.admin && MODE === "duty" ? " can" : "");
+        row += "<td class='" + cls + "' data-sid='" + s.id + "' data-day='" + iso + "'>" + inner + "</td>";
+      }
+      var over = hours > normDays * 7.8;
+      row += "<td class='hours" + (over ? " over" : "") + "'>" + hours + "</td></tr>";
+      t += row;
+    });
+    document.getElementById("tbl").innerHTML = t;
+    bindTaps();
+  }
+
+  function bindTaps() {
+    document.querySelectorAll("td.cell.can").forEach(function (td) {
+      td.addEventListener("click", function () { toggle(td); });
     });
   }
-}
 
-function onTap(td){
-  if(mode==="vac"){ showMsg("Отпуска и запреты вносятся сообщениями в чат бота: «не могу 6, 7 января», «в отпуск с 5 по 20 июля»."); return; }
-  if(!isAdmin){ showMsg("Назначать дежурства может только админ. Стать админом: /админ КОД","warn"); return; }
-  toggle(parseInt(td.dataset.sid,10), td.dataset.day);
-}
+  function toggle(td) {
+    if (!ME.admin) { flash("Назначать может только админ", false); return; }
+    var body = { staff_id: +td.dataset.sid, day: td.dataset.day, uid: ME.id };
+    fetch("/api/toggle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    }).then(function (r) { return r.json().then(function (j) { return { code: r.status, j: j }; }); })
+      .then(function (res) {
+        if (res.j && res.j.ok) { load(); }
+        else { flash("Сервер: " + (res.j && res.j.error ? res.j.error : "ошибка " + res.code), false); }
+      })
+      .catch(function () { flash("Нет связи с сервером — нажмите «Обновить»", false); });
+  }
 
-async function toggle(sid, day){
-  showMsg("Сохраняю…");
-  var payload={staff_id:sid, day:day, uid:myId};
-  try{
-    var r=await fetch("/api/toggle",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
-    if(r.status===404) r=await fetch("/api/set",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
-    var j=await r.json();
-    if(j.ok){ showMsg(j.duty?"✅ Дежурство поставлено":"✅ Дежурство снято"); load(); }
-    else showMsg("⚠️ "+(j.error||"ошибка"),"warn");
-  }catch(e){ showMsg("⚠️ Нет связи с сервером","warn"); }
-}
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) {
+    return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+  function pad(n) { return (n < 10 ? "0" : "") + n; }
 
-$("tabDuty").addEventListener("click",function(){ mode="duty"; $("tabDuty").classList.add("active"); $("tabVac").classList.remove("active"); render(); });
-$("tabVac").addEventListener("click",function(){ mode="vac"; $("tabVac").classList.add("active"); $("tabDuty").classList.remove("active"); render(); });
-$("prev").addEventListener("click",function(){ cur.setMonth(cur.getMonth()-1); load(); });
-$("next").addEventListener("click",function(){ cur.setMonth(cur.getMonth()+1); load(); });
-$("refresh").addEventListener("click",load);
+  document.getElementById("prev").onclick = function () {
+    CUR.m--; if (CUR.m === 0) { CUR.m = 12; CUR.y--; } load(); };
+  document.getElementById("next").onclick = function () {
+    CUR.m++; if (CUR.m === 13) { CUR.m = 1; CUR.y++; } load(); };
+  document.getElementById("refresh").onclick = load;
+  document.getElementById("tab-duty").onclick = function () {
+    MODE = "duty"; this.className = "on"; document.getElementById("tab-vac").className = ""; draw(); };
+  document.getElementById("tab-vac").onclick = function () {
+    MODE = "vac"; this.className = "on"; document.getElementById("tab-duty").className = "";
+    flash("В режиме «Отпуска» — только просмотр. Отпуска вносятся сообщениями в чат: «в отпуск с … по …»", true);
+    draw(); };
 
-(async function init(){
-  renderStatus();
-  if(myId) await apiMe();
-  renderStatus();
-  await load();
+  if (window.Telegram && Telegram.WebApp) {
+    Telegram.WebApp.ready();
+    try { Telegram.WebApp.expand(); } catch (e) {}
+  }
+  detectMe(load);
 })();
 </script>
 </body>
