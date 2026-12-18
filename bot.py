@@ -174,32 +174,13 @@ def confirm_keyboard(cb_data):
     kb.add(types.InlineKeyboardButton("✗ Отменить", callback_data=cb_data))
     return kb
 
-# ---------------- меню команд (актуальный список) ----------------
-def setup_commands():
-    """Перезаписывает меню команд в Telegram актуальным списком —
-    старые записи BotFather (/assign, /generate, /admin_doctors) затираются."""
-    cmds = [
-        types.BotCommand("start",  "помощь и список команд"),
-        types.BotCommand("я",      "привязать себя к графику"),
-        types.BotCommand("график", "открыть график (мини-апп)"),
-        types.BotCommand("немогу", "дни, когда дежурить не могу"),
-        types.BotCommand("могу",   "снять «не могу» с дат"),
-        types.BotCommand("отпуск", "отпуск с … по …"),
-        types.BotCommand("все",    "сводка по отделу"),
-        types.BotCommand("id",     "мой Telegram ID"),
-    ]
-    try:
-        bot.set_my_commands(cmds)
-        log.info("commands: меню обновлено (%d команд)", len(cmds))
-    except Exception as e:
-        log.warning("commands: не удалось обновить меню: %s", e)
-
 @bot.message_handler(commands=["start", "help"])
 def cmd_help(m):
     bot.send_message(m.chat.id,
         "📅 <b>График дежурств ОАиР КМХЦ</b>\n\n"
         "Пишите обычными словами (в группе или мне в личку):\n"
         "• <code>не могу 6, 7 января</code> — дни, когда не сможете дежурить\n"
+        "• <code>не ставить дежурства 2 января</code>\n"
         "• <code>в отпуск с 5 по 20 июля</code>\n"
         "• <code>могу 6 января</code> — снять запрет на эти дни\n\n"
         "Команды:\n"
@@ -318,8 +299,10 @@ def cmd_mogu(m):
 @bot.message_handler(commands=["график"])
 def cmd_schedule(m):
     if WEBAPP_URL:
+        # ваш ID вшивается прямо в ссылку — страница узнаёт вас даже без initData
+        url = WEBAPP_URL + ("&" if "?" in WEBAPP_URL else "?") + "uid=%d" % m.from_user.id
         kb = types.InlineKeyboardMarkup()
-        kb.add(types.InlineKeyboardButton("📅 Открыть график", web_app=types.WebAppInfo(url=WEBAPP_URL)))
+        kb.add(types.InlineKeyboardButton("📅 Открыть график", web_app=types.WebAppInfo(url=url)))
         bot.send_message(m.chat.id, "График дежурств:", reply_markup=kb)
     else:
         bot.send_message(m.chat.id, "Мини-апп ещё не настроен: в переменные окружения Bothost добавьте WEBAPP_URL.")
@@ -461,7 +444,8 @@ def find_index_html():
 def schedule_json(year, month):
     staff = [dict(r) for r in q("SELECT id, name, tg_id FROM staff ORDER BY id")]
     duties = {}
-    for r in q("SELECT staff_id, day FROM duties"):
+    for r in q("SELECT staff_id, day FROM duties WHERE day LIKE ?", ("%04d-%02d-%02d" % (year, month, 0),)) if False else \
+             q("SELECT staff_id, day FROM duties"):
         duties.setdefault(r["staff_id"], []).append(r["day"])
     unavail = {}
     for r in q("SELECT staff_id, day, kind FROM unavail"):
@@ -483,6 +467,24 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _resolve_user(self, body, u):
+        """Профиль: сначала подписанный initData, затем uid из ссылки или тела запроса."""
+        init = self.headers.get("X-Telegram-Init-Data") or body.get("initData") or ""
+        user = validate_init_data(init)
+        if user and user.get("id"):
+            return int(user["id"])
+        try:
+            uid = int(body.get("uid") or 0)
+            if uid: return uid
+        except Exception:
+            pass
+        try:
+            uid = int(parse_qs(u.query).get("uid", [0])[0] or 0)
+            if uid: return uid
+        except Exception:
+            pass
+        return 0
+
     def do_GET(self):
         u = urlparse(self.path)
         if u.path in ("/", "/index.html", "/miniapp"):
@@ -497,6 +499,24 @@ class Handler(BaseHTTPRequestHandler):
             t = date.today()
             year = int(args.get("year", [t.year])[0]); month = int(args.get("month", [t.month])[0])
             self._send(200, json.dumps(schedule_json(year, month), ensure_ascii=False))
+        elif u.path == "/api/me":
+            args = parse_qs(u.query)
+            init = self.headers.get("X-Telegram-Init-Data", "")
+            user = validate_init_data(init)
+            uid, nm = 0, ""
+            if user and user.get("id"):
+                uid = int(user["id"]); nm = user.get("first_name") or ""
+            if not uid:
+                try: uid = int(args.get("uid", [0])[0] or 0)
+                except Exception: uid = 0
+            if uid and not nm:
+                r = q("SELECT name FROM staff WHERE tg_id=?", (uid,), one=True)
+                nm = r["name"] if r else ""
+            admin = is_admin(uid) if uid else False
+            log.info("api/me: id=%s admin=%s", uid, admin)
+            self._send(200, json.dumps({"ok": True,
+                                        "profile": ({"id": uid, "name": nm} if uid else None),
+                                        "is_admin": admin}, ensure_ascii=False))
         else:
             self._send(404, "404 page not found", "text/plain; charset=utf-8")
 
@@ -509,13 +529,9 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b"{}")
         except Exception:
             self._send(400, json.dumps({"error": "bad json"}, ensure_ascii=False)); return
-        init = self.headers.get("X-Telegram-Init-Data") or body.get("initData") or ""
-        user = validate_init_data(init)
-        if not user:
-            user = (body.get("user") or {}) if body.get("user") else None
-        if not user:
-            self._send(401, json.dumps({"error": "Не удалось подтвердить профиль (закройте и заново откройте график кнопкой в боте)."}, ensure_ascii=False)); return
-        tg_id = user.get("id")
+        tg_id = self._resolve_user(body, u)
+        if not tg_id:
+            self._send(401, json.dumps({"error": "Не удалось подтвердить профиль — откройте график кнопкой в боте."}, ensure_ascii=False)); return
         if not is_admin(tg_id):
             self._send(403, json.dumps({"error": "Назначать дежурства может только админ."}, ensure_ascii=False)); return
         try:
@@ -553,7 +569,6 @@ def seed_staff():
 def main():
     seed_staff()          # вызывается уже после всех определений — порядок важен
     threading.Thread(target=start_web, daemon=True).start()
-    setup_commands()      # перезаписать меню команд актуальным списком
     log.info("bot: запущен")
     bot.infinity_polling(skip_pending=True, timeout=90)
 
