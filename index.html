@@ -2,320 +2,284 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>График дежурств</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-  * { box-sizing: border-box; }
-  html, body {
-    margin: 0; padding: 0;
-    background: #ffffff !important;
-    color: #1c1c1e;
-    font-family: -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
-    font-size: 14px;
-  }
-  .wrap { padding: 12px 10px 40px; }
-  h1 { font-size: 20px; margin: 6px 0 12px; }
-  .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
-  .tab {
-    flex: 1; text-align: center; padding: 10px 0;
-    border: 1px solid #c7c7cc; border-radius: 10px;
-    background: #ffffff; color: #8e8e93; font-weight: 600;
-    cursor: pointer; user-select: none;
-  }
-  .tab.active { background: #007aff; border-color: #007aff; color: #ffffff; }
-  .month-nav { display: flex; align-items: center; justify-content: center; gap: 14px; margin-bottom: 6px; }
-  .month-nav .mtitle { font-weight: 700; font-size: 16px; min-width: 130px; text-align: center; }
-  .month-nav button {
-    width: 40px; height: 36px; border-radius: 10px;
-    border: 1px solid #c7c7cc; background: #ffffff; color: #1c1c1e;
-    font-size: 17px; cursor: pointer;
-  }
-  .legend { display: flex; gap: 18px; margin: 8px 0 4px; font-size: 13px; color: #3a3a3c; }
-  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
-  .dot.g { background: #34c759; } .dot.r { background: #ff3b30; }
-  .bar { display: flex; align-items: center; justify-content: space-between; margin: 8px 0; }
-  .hint { color: #8e8e93; font-size: 12px; }
-  #refresh {
-    border: 1px solid #c7c7cc; background: #ffffff; color: #1c1c1e;
-    border-radius: 10px; padding: 8px 14px; font-size: 14px; cursor: pointer;
-  }
-  #banner {
-    display: none; margin: 10px 0; padding: 10px 12px;
-    background: #fdecea; color: #b00020; border: 1px solid #f5c6c2;
-    border-radius: 10px; font-size: 13px; word-break: break-word;
-  }
-  .scroller { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  table { border-collapse: collapse; width: max-content; min-width: 100%; }
-  th, td { border: 1px solid #d1d1d6; padding: 4px 6px; text-align: center; white-space: nowrap; }
-  thead th { background: #f2f2f7; font-size: 11px; font-weight: 600; padding: 3px 4px; }
-  thead th.we { color: #c0392b; }
-  th.name, td.name {
-    position: sticky; left: 0; z-index: 2;
-    background: #ffffff; text-align: left; font-weight: 600;
-    padding: 4px 8px; min-width: 130px; max-width: 180px;
-    border-right: 2px solid #b9b9be;
-  }
-  thead th.name { z-index: 3; }
-  td.day { cursor: pointer; min-width: 26px; height: 30px; }
-  td.we { background: #fdf3f2; }
-  td .g, td .r { display: inline-block; width: 11px; height: 11px; border-radius: 50%; }
-  td .g { background: #34c759; } td .r { background: #ff3b30; }
-  #toast {
-    position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%);
-    background: #1c1c1e; color: #fff; padding: 9px 14px; border-radius: 10px;
-    font-size: 13px; max-width: 86%; display: none; z-index: 50; text-align: center;
-  }
-  #loading { text-align: center; color: #8e8e93; padding: 10px 0; display: none; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin:0; padding:0; background:#fff; color:#1c2430;
+    font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif; }
+  .wrap { padding:12px 10px 40px; }
+  h1 { font-size:22px; margin:6px 0 12px; }
+
+  .status { font-size:13px; color:#5b6675; padding:6px 8px; border-radius:8px;
+    background:#f2f5f9; margin-bottom:10px; }
+  .status b.admin { color:#0a8a3a; }
+  .status b.noadmin { color:#b3392f; }
+
+  .tabs { display:flex; gap:8px; margin-bottom:12px; }
+  .tab { flex:1; text-align:center; padding:12px 0; border-radius:10px; font-size:16px;
+    font-weight:600; border:1px solid #d9dfe8; background:#fff; color:#5b6675; cursor:pointer; }
+  .tab.active { background:#1f7cf4; border-color:#1f7cf4; color:#fff; }
+
+  .nav { display:flex; justify-content:center; align-items:center; gap:18px; margin-bottom:10px; }
+  .nav button { width:44px; height:36px; border-radius:10px; border:1px solid #d9dfe8;
+    background:#fff; font-size:16px; cursor:pointer; }
+  .month { font-size:16px; font-weight:600; min-width:150px; text-align:center; }
+
+  .legend { font-size:13px; color:#3c4654; margin-bottom:10px; }
+  .dot { display:inline-block; width:11px; height:11px; border-radius:50%; margin-right:5px;
+    vertical-align:-1px; }
+  .dot.g { background:#22a04a; } .dot.r { background:#d9403a; }
+
+  .bar { display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; }
+  .hint { font-size:12px; color:#8a93a1; }
+  .refresh { border:1px solid #d9dfe8; background:#fff; border-radius:10px; padding:8px 14px;
+    font-size:14px; cursor:pointer; }
+
+  .banner { display:none; background:#fdecea; color:#8f2a22; border:1px solid #f5c1bc;
+    border-radius:10px; padding:10px 12px; font-size:13px; margin-bottom:10px; word-break:break-word; }
+
+  .tablebox { overflow-x:auto; }
+  table { border-collapse:collapse; width:100%; }
+  th, td { border:1px solid #e3e8ef; padding:0; text-align:center; }
+  thead th { position:sticky; top:0; background:#f2f5f9; font-size:10px; font-weight:600;
+    color:#5b6675; padding:4px 1px; min-width:26px; }
+  thead th.we { color:#b3392f; }
+  thead th.name-h, td.name { text-align:left; padding:6px 8px; font-size:13px; white-space:nowrap;
+    background:#fff; position:sticky; left:0; z-index:2; min-width:140px; }
+  thead th.name-h { z-index:3; }
+  td.cell { height:38px; min-width:26px; cursor:pointer; }
+  td.cell.we { background:#fafbfc; }
+  td.cell .dot-c { display:inline-block; width:12px; height:12px; border-radius:50%; }
+  td.cell.duty .dot-c { background:#22a04a; }
+  td.cell.off .dot-c, td.cell.vac .dot-c { background:#d9403a; }
+
+  #toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%);
+    background:#1c2430; color:#fff; padding:10px 16px; border-radius:10px; font-size:13px;
+    max-width:90vw; display:none; z-index:50; text-align:center; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>График дежурств</h1>
+  <div class="status" id="status">Определяем пользователя…</div>
+  <div class="banner" id="banner"></div>
 
   <div class="tabs">
-    <div class="tab active" id="tab-d">Дежурства</div>
-    <div class="tab" id="tab-o">Отпуска</div>
+    <div class="tab active" id="tab-duty" data-mode="duty">Дежурства</div>
+    <div class="tab" id="tab-vac" data-mode="vac">Отпуска</div>
   </div>
 
-  <div class="month-nav">
-    <button id="prev">&#8249;</button>
-    <div class="mtitle" id="mtitle">…</div>
-    <button id="next">&#8250;</button>
+  <div class="nav">
+    <button id="prev" aria-label="Предыдущий месяц">&lt;</button>
+    <div class="month" id="month"></div>
+    <button id="next" aria-label="Следующий месяц">&gt;</button>
   </div>
-  <div id="wdhead" style="font-size:11px;color:#8e8e93;margin-bottom:2px;"></div>
 
-  <div class="legend">
-    <span><span class="dot g"></span>дежурство</span>
-    <span><span class="dot r"></span><span id="lg2">не может / отпуск</span></span>
-  </div>
+  <div class="legend" id="legend"></div>
 
   <div class="bar">
-    <span class="hint">Данные обновляются при перезагрузке</span>
-    <button id="refresh">&#8635; Обновить</button>
+    <div class="hint" id="hint"></div>
+    <button class="refresh" id="refresh">↻ Обновить</button>
   </div>
 
-  <div id="banner"></div>
-  <div id="loading">Загрузка…</div>
-
-  <div class="scroller"><table id="tbl"></table></div>
+  <div class="tablebox">
+    <table>
+      <thead id="thead"></thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
 </div>
 <div id="toast"></div>
 
 <script>
 (function(){
-  // ===== Фолбэк-список: таблица с именами появится даже если сервер не ответил =====
-  var FALLBACK_STAFF = [
-    "Карапетян К.А.","Баютина О.А.","Билялов М.Ф.","Гусаков А.Н.","Евсеев А.В.",
-    "Захарова Т.Д.","Змысля Н.А.","Зуев Д.В.","Ким В.В.","Козлов И.М.",
-    "Кожахметов А.С.","Обухов В.А.","Панасенко В.О.","Торубара И.А.","Гнусков А.М.",
-    "Максимова А.Д.","Бужеря Е.В.","Солопун С.В.","Таранец Ю.А.","Драницын В.В.",
-    "Костин И.С.","Мишуткин В.В.","Шаров А.А."
-  ];
+  var TG = (window.Telegram && Telegram.WebApp) ? Telegram.WebApp : null;
+  if (TG) { try { TG.ready(); TG.expand(); } catch(e){} }
+  var initData = TG ? (TG.initData || '') : '';
+  var tgUser = (TG && TG.initDataUnsafe && TG.initDataUnsafe.user) ? TG.initDataUnsafe.user : null;
 
-  var MONTHS = ["Январь","Февраль","Март","Апрель","Май","Июнь",
-                "Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"];
-  var WD = ["пн","вт","ср","чт","пт","сб","вс"];
+  var today = new Date();
+  var view = { y: today.getFullYear(), m: today.getMonth() }; // m: 0..11
+  var mode = 'duty';
+  var data = null;
+  var isAdmin = false;
 
-  var tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
-  if (tg) { try { tg.expand(); } catch(e){} }
-
-  function initData(){ try { return (tg && tg.initData) ? tg.initData : ""; } catch(e){ return ""; } }
-
-  var state = {
-    mode: "d",                 // d = дежурства, o = отпуска
-    y: 2027, m: 0,             // январь 2027
-    staff: [],                 // [{id, name}]
-    duties: {},                // "YYYY-MM-DD" -> [staff_id,...]
-    off: {},                   // "YYYY-MM-DD" -> [staff_id,...]
-    loaded: false
-  };
+  var MONTHS = ['Январь','Февраль','Март','Апрель','Май','Июнь',
+                'Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
+  var WD = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
 
   var $ = function(id){ return document.getElementById(id); };
 
+  function headers(){
+    return { 'Content-Type':'application/json', 'X-Telegram-Init-Data': initData };
+  }
+
   function toast(msg){
-    var t = $("toast"); t.textContent = msg; t.style.display = "block";
-    clearTimeout(t._h); t._h = setTimeout(function(){ t.style.display = "none"; }, 3500);
+    var t = $('toast');
+    t.textContent = msg;
+    t.style.display = 'block';
+    clearTimeout(t._h);
+    t._h = setTimeout(function(){ t.style.display = 'none'; }, 3500);
   }
+
   function banner(msg){
-    var b = $("banner");
-    if (!msg) { b.style.display = "none"; return; }
-    b.textContent = msg; b.style.display = "block";
-  }
-  function pad(n){ return (n < 10 ? "0" : "") + n; }
-  function key(y, m, d){ return y + "-" + pad(m + 1) + "-" + pad(d); }
-  function daysIn(y, m){ return new Date(y, m + 1, 0).getDate(); }
-
-  // ---------- загрузка ----------
-  function apiError(resp, text){
-    return "Сервер ответил " + resp.status + (text ? (": " + text.slice(0, 160)) : "");
-  }
-  function loadData(silent){
-    if (!silent) $("loading").style.display = "block";
-    banner("");
-    fetch("/api/schedule?year=" + state.y + "&month=" + (state.m + 1), {
-      headers: { "X-Telegram-Init-Data": initData() }
-    })
-    .then(function(r){
-      if (!r.ok) return r.text().then(function(t){ throw new Error(apiError(r, t)); });
-      return r.json();
-    })
-    .then(function(j){ apply(j); state.loaded = true; })
-    .catch(function(e){
-      // не даём странице «умереть»: показываем ошибку и рисуем таблицу с именами
-      banner("Нет связи с сервером: " + (e && e.message ? e.message : e) +
-             ". Проверьте, что бот запущен (логи Bothost).");
-      if (!state.loaded) apply({ staff: FALLBACK_STAFF.map(function(n, i){ return { id: i + 1, name: n }; }) });
-    })
-    .finally(function(){ $("loading").style.display = "none"; render(); });
+    var b = $('banner');
+    if (!msg) { b.style.display = 'none'; return; }
+    b.textContent = msg;
+    b.style.display = 'block';
   }
 
-  function apply(j){
-    if (!j || typeof j !== "object") return;
-    // staff: [{id,name}] или ["Имя", ...]
-    var st = j.staff || j.people || [];
-    state.staff = st.map(function(s, i){
-      if (typeof s === "string") return { id: i + 1, name: s };
-      return { id: s.id != null ? s.id : i + 1, name: s.name || s.fio || ("№" + (i + 1)) };
-    });
-    state.duties = norm(j.duties || j.duty || {});
-    state.off    = norm(j.off || j.vacations || j.vacation || j.cant || {});
-  }
-  // нормализация: приводим к {"YYYY-MM-DD": [id,...]}
-  function norm(src){
-    var out = {};
-    if (!src) return out;
-    if (Array.isArray(src)) {
-      src.forEach(function(it){
-        if (!it) return;
-        var d = it.date || it.day;
-        if (!d) return;
-        var id = it.staff_id != null ? it.staff_id : it.id;
-        (out[d] = out[d] || []).push(id);
-      });
-      return out;
+  function setStatus(){
+    var name = tgUser ? ((tgUser.first_name || '') + ' ' + (tgUser.last_name || '')).trim() : '';
+    var id = tgUser ? tgUser.id : null;
+    var s = 'Вы: ' + (name || (id ? ('ID ' + id) : 'не определён'));
+    if (id) s += ' (ID ' + id + ')';
+    if (data && typeof data.is_admin === 'boolean') {
+      s += ' — ' + (data.is_admin
+        ? '<b class="admin">админ ✅</b>'
+        : '<b class="noadmin">не админ ❌</b>');
     }
-    Object.keys(src).forEach(function(d){
-      var v = src[d];
-      if (Array.isArray(v)) out[d] = v;
-      else if (v && typeof v === "object") out[d] = Object.keys(v).filter(function(k){ return v[k]; });
-      else out[d] = v ? [v] : [];
-    });
-    return out;
+    $('status').innerHTML = s;
   }
 
-  // ---------- отрисовка ----------
-  function mark(y, m, d){
-    var k = key(y, m, d), s = null;
-    if (state.mode === "d" && has(state.duties[k])) s = "g";
-    if (state.mode === "o" && has(state.off[k])) s = "r";
-    // в режиме дежурств красным помечаем «не могу/отпуск», чтобы админ видел конфликты
-    if (state.mode === "d" && !s && (has(state.off[k]))) s = "r";
-    return s;
-  }
-  function has(arr){ return Array.isArray(arr) && arr.length > 0; }
-  function isMarked(k, id){
-    return (state.duties[k] || []).indexOf(id) >= 0 ||
-           (state.off[k] || []).indexOf(id) >= 0;
+  // ---- нормализация данных с сервера ----
+  function normalize(d){
+    if (!d || typeof d !== 'object') return null;
+    var staff = d.staff || d.people || d.employees || [];
+    var marks = d.marks || d.schedule || d.days || {};
+    return { staff: staff, marks: marks, is_admin: !!d.is_admin };
   }
 
+  function markFor(staffId, dateIso){
+    if (!data || !data.marks) return null;
+    var row = data.marks[staffId];
+    if (row && row[dateIso]) return row[dateIso];
+    // запасной формат: marks[dateIso][staffId]
+    var byDate = data.marks[dateIso];
+    if (byDate && byDate[staffId]) return byDate[staffId];
+    return null;
+  }
+
+  // ---- отрисовка ----
   function render(){
-    $("mtitle").textContent = MONTHS[state.m] + " " + state.y;
-    $("lg2").textContent = state.mode === "d" ? "не может / отпуск" : "отпуск";
-    var n = daysIn(state.y, state.m);
-    var isAdmin = !!(tg && _admin);
-    var h = "<tr><th class='name'>ФИО</th>";
-    var wdline = "";
-    for (var d = 1; d <= n; d++) {
-      var w = new Date(state.y, state.m, d).getDay(); // 0=вс
-      var we = (w === 0 || w === 6);
-      h += "<th" + (we ? " class='we'" : "") + ">" + d + "</th>";
-      wdline += we ? ("<span style='display:inline-block;width:34px;color:#c0392b'>" + WD[(w + 6) % 7] + "</span>")
-                   : ("<span style='display:inline-block;width:34px'>" + WD[(w + 6) % 7] + "</span>");
-    }
-    h += "</tr>";
-    $("wdhead").innerHTML = "<span style='display:inline-block;width:138px'></span>" + wdline;
+    var first = new Date(view.y, view.m, 1);
+    var days = new Date(view.y, view.m + 1, 0).getDate();
+    $('month').textContent = MONTHS[view.m] + ' ' + view.y;
+    $('legend').innerHTML = (mode === 'duty'
+      ? '<span class="dot g"></span>дежурство &nbsp; <span class="dot r"></span>не может / отпуск'
+      : '<span class="dot r"></span>отпуск &nbsp; <span class="dot g"></span>дежурство');
+    $('hint').textContent = isAdmin
+      ? (mode === 'duty' ? 'Тапните по клетке, чтобы поставить/убрать дежурство'
+                         : 'Тапните по клетке, чтобы отметить/убрать отпуск')
+      : 'Назначать может только админ';
 
-    var rows = state.staff.length ? state.staff : [];
-    rows.forEach(function(s){
-      h += "<tr><td class='name'>" + esc(s.name) + "</td>";
-      for (var d = 1; d <= n; d++) {
-        var w2 = new Date(state.y, state.m, d).getDay();
-        var we2 = (w2 === 0 || w2 === 6) ? " we" : "";
-        var mk = mark(state.y, state.m, d);
-        var mine = isMarked(key(state.y, state.m, d), s.id);
-        var tap = isAdmin ? " tap" : "";
-        h += "<td class='day" + we2 + tap + "' data-sid='" + s.id + "' data-day='" + key(state.y, state.m, d) + "'>" +
-             (mk ? "<span class='" + mk + "'></span>" : "") + "</td>";
+    var thead = $('thead'), h = '<tr><th class="name-h">Сотрудник</th>';
+    for (var d = 1; d <= days; d++) {
+      var wd = new Date(view.y, view.m, d).getDay();
+      h += '<th class="' + ((wd === 0 || wd === 6) ? 'we' : '') + '">' + d + '</th>';
+    }
+    thead.innerHTML = h + '</tr>';
+
+    var tbody = $('tbody'), rows = '';
+    var staff = (data && data.staff) ? data.staff : [];
+    for (var i = 0; i < staff.length; i++) {
+      var st = staff[i];
+      rows += '<tr><td class="name">' + esc(st.name) + '</td>';
+      for (var dd = 1; dd <= days; dd++) {
+        var iso = view.y + '-' + pad(view.m + 1) + '-' + pad(dd);
+        var wd2 = new Date(view.y, view.m, dd).getDay();
+        var mk = markFor(st.id, iso);
+        var cls = 'cell' + ((wd2 === 0 || wd2 === 6) ? ' we' : '');
+        if (mk === 'duty') cls += ' duty';
+        else if (mk === 'off' || mk === 'vac') cls += (mode === 'vac' ? ' vac' : ' off');
+        rows += '<td class="' + cls + '" data-staff="' + st.id + '" data-date="' + iso + '"><span class="dot-c"></span></td>';
       }
-      h += "</tr>";
-    });
-    if (!rows.length) h += "<tr><td class='name' colspan='1'>Нет данных — нажмите «Обновить»</td></tr>";
-    $("tbl").innerHTML = h;
-    _admin = _admin; // no-op, сохраняем значение
-  }
-  var _admin = false;
-
-  function esc(s){
-    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  }
-
-  // ---------- тап-назначение ----------
-  function onCell(e){
-    var td = e.target.closest ? e.target.closest("td.tap") : null;
-    if (!td) return;
-    var sid = td.getAttribute("data-sid");
-    var day = td.getAttribute("data-day");
-    if (sid == null || !day) return;
-    fetch("/api/tap", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": initData() },
-      body: JSON.stringify({ staff_id: Number(sid), date: day })
-    })
-    .then(function(r){
-      return r.text().then(function(t){
-        if (!r.ok) throw new Error(apiError(r, t));
-        return t ? JSON.parse(t) : {};
-      });
-    })
-    .then(function(j){
-      if (j && j.error) { toast(j.error); }
-      else { toast(j && j.message ? j.message : "Готово"); }
-      loadData(true);
-    })
-    .catch(function(err){ toast("Не получилось: " + (err && err.message ? err.message : err)); });
-  }
-
-  // ---------- события ----------
-  $("tab-d").addEventListener("click", function(){ state.mode = "d"; setTab(); });
-  $("tab-o").addEventListener("click", function(){ state.mode = "o"; setTab(); });
-  function setTab(){
-    $("tab-d").classList.toggle("active", state.mode === "d");
-    $("tab-o").classList.toggle("active", state.mode === "o");
-    render();
-  }
-  $("prev").addEventListener("click", function(){ step(-1); });
-  $("next").addEventListener("click", function(){ step(1); });
-  function step(dx){
-    state.m += dx;
-    if (state.m < 0) { state.m = 11; state.y--; }
-    if (state.m > 11) { state.m = 0; state.y++; }
-    loadData(true);
-  }
-  $("refresh").addEventListener("click", function(){ loadData(false); });
-  document.addEventListener("click", onCell, false);
-
-  // ---------- старт ----------
-  render();
-  loadData(false);
-
-  // подсказка админа: сервер скажет правами при первом тапе, а здесь — мягкая подсказка
-  try {
-    if (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) {
-      // админ определяется на сервере; подсказку показываем всем
-      toast("Тапните по клетке, чтобы назначить дежурство (только для админов)");
+      rows += '</tr>';
     }
-  } catch(e){}
+    tbody.innerHTML = rows || '<tr><td class="name" colspan="' + (days + 1) + '">Список пуст — дождитесь загрузки</td></tr>';
+    setStatus();
+  }
+
+  function pad(n){ return (n < 10 ? '0' : '') + n; }
+  function esc(s){ return String(s == null ? '' : s).replace(/[&<>"]/g, function(c){
+    return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]; }); }
+
+  // ---- загрузка ----
+  async function load(){
+    banner('');
+    try {
+      var r = await fetch('/api/schedule?y=' + view.y + '&m=' + (view.m + 1), { headers: headers() });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      var j = await r.json();
+      data = normalize(j);
+      isAdmin = !!(data && data.is_admin);
+      render();
+    } catch (e) {
+      var fallback = normalize(window.__DATA__);
+      if (fallback) {
+        data = fallback;
+        isAdmin = !!fallback.is_admin;
+        render();
+        banner('Сервер не ответил (' + e.message + '). Показаны сохранённые данные.');
+      } else {
+        isAdmin = false;
+        render();
+        banner('Нет связи с сервером: ' + e.message + '. Тап по клеткам не сработает, пока сервер не ответит.');
+      }
+    }
+  }
+
+  // ---- тап по клетке ----
+  async function tap(staffId, dateIso){
+    var kind = (mode === 'duty') ? 'duty' : 'vac';
+    var body = JSON.stringify({ staff_id: staffId, date: dateIso, kind: kind });
+    var urls = ['/api/toggle', '/api/set'];
+    for (var i = 0; i < urls.length; i++) {
+      try {
+        var r = await fetch(urls[i], { method: 'POST', headers: headers(), body: body });
+        if (r.status === 404 && i < urls.length - 1) continue;
+        var j = null;
+        try { j = await r.json(); } catch(e){}
+        if (r.ok && (!j || j.ok !== false)) {
+          toast('Сохранено');
+          await load();
+        } else {
+          toast((j && j.error) ? j.error : ('Ошибка сервера: HTTP ' + r.status));
+        }
+        return;
+      } catch (e) {
+        if (i === urls.length - 1) toast('Нет связи с сервером: ' + e.message);
+      }
+    }
+  }
+
+  $('tbody').addEventListener('click', function(ev){
+    var cell = ev.target.closest('td[data-date]');
+    if (!cell) return;
+    if (!isAdmin) { toast('Назначать дежурства может только админ'); return; }
+    tap(cell.getAttribute('data-staff'), cell.getAttribute('data-date'));
+  });
+
+  // ---- вкладки и навигация ----
+  document.querySelectorAll('.tab').forEach(function(t){
+    t.addEventListener('click', function(){
+      document.querySelectorAll('.tab').forEach(function(x){ x.classList.remove('active'); });
+      t.classList.add('active');
+      mode = t.getAttribute('data-mode');
+      render();
+    });
+  });
+  $('prev').addEventListener('click', function(){
+    view.m--; if (view.m < 0) { view.m = 11; view.y--; } load();
+  });
+  $('next').addEventListener('click', function(){
+    view.m++; if (view.m > 11) { view.m = 0; view.y++; } load();
+  });
+  $('refresh').addEventListener('click', load);
+
+  setStatus();
+  load();
 })();
 </script>
 </body>
