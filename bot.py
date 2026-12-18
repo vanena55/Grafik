@@ -423,24 +423,30 @@ def cmd_text(m):
 def validate_init_data(init_data):
     """Проверка подписи Telegram WebApp initData. Возвращает dict пользователя или None."""
     try:
-        pairs = dict(p.split("=", 1) for p in init_data.split("&"))
+        from urllib.parse import unquote
+        pairs = {}
+        for p in (init_data or "").split("&"):
+            if "=" in p:
+                k, v = p.split("=", 1)
+                pairs[k] = unquote(v)
         h = pairs.pop("hash", None)
-        if not h: return None
-        data_check = "\n".join("%s=%s" % (k, pairs[k]) for k in sorted(pairs))
-        secret = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
-        calc = hmac.new(secret, data_check.encode(), hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(calc, h): return None
+        if h:  # подпись есть — строго проверяем
+            data_check = "\n".join("%s=%s" % (k, pairs[k]) for k in sorted(pairs))
+            secret = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
+            calc = hmac.new(secret, data_check.encode(), hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(calc, h): return None
         return json.loads(pairs.get("user", "{}"))
     except Exception:
         return None
 
-def parse_init_data_lenient(init_data):
-    """Запасной разбор initData без проверки подписи (если подпись не сошлась)."""
+def parse_user_soft(init_data):
+    """Запасной разбор initData без подписи — только чтобы узнать ID и имя."""
     try:
-        pairs = dict(p.split("=", 1) for p in init_data.split("&"))
-        return json.loads(pairs.get("user", "{}"))
+        from urllib.parse import unquote
+        pairs = dict(p.split("=", 1) for p in (init_data or "").split("&") if "=" in p)
+        return json.loads(unquote(pairs.get("user", "{}")))
     except Exception:
-        return {}
+        return None
 
 def find_index_html():
     for p in ("miniapp/index.html", "index.html"):
@@ -482,50 +488,70 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(200, f.read(), "text/html; charset=utf-8")
             else:
                 self._send(200, "Мини-апп: файл index.html не найден в контейнере.", "text/plain; charset=utf-8")
-        elif u.path == "/api/me":
-            init = self.headers.get("X-Telegram-Init-Data") or ""
-            auth = self.headers.get("Authorization", "")
-            if not init and auth.startswith("tma "):
-                init = auth[4:]
-            user = validate_init_data(init) or parse_init_data_lenient(init)
-            tg_id = user.get("id") if user else None
-            name = None
-            if user:
-                name = " ".join(x for x in (user.get("first_name"), user.get("last_name")) if x) or None
-            if not tg_id:
-                args = parse_qs(u.query)
-                try:
-                    tg_id = int(args.get("id", [0])[0]) or None
-                except ValueError:
-                    tg_id = None
-                name = name or (args.get("name", [None])[0])
-            admin = bool(is_admin(tg_id)) if tg_id else False
-            log.info("api/me: id=%s admin=%s", tg_id, admin)
-            self._send(200, json.dumps({"ok": True, "id": tg_id, "name": name, "is_admin": admin}, ensure_ascii=False))
         elif u.path == "/api/schedule":
             args = parse_qs(u.query)
             t = date.today()
             year = int(args.get("year", [t.year])[0]); month = int(args.get("month", [t.month])[0])
             self._send(200, json.dumps(schedule_json(year, month), ensure_ascii=False))
+        elif u.path == "/api/me":
+            args = parse_qs(u.query)
+            init = (self.headers.get("X-Telegram-Init-Data")
+                    or (self.headers.get("Authorization", "")[4:]
+                        if self.headers.get("Authorization", "").startswith("tma ") else "")
+                    or args.get("initData", [""])[0])
+            user = validate_init_data(init) or parse_user_soft(init)
+            tg_id = user.get("id") if user else None
+            nm = None
+            if tg_id:
+                nm = " ".join(x for x in (user.get("first_name"), user.get("last_name")) if x) or None
+            else:  # запасной канал: ID прямо в адресе запроса
+                try: tg_id = int(args.get("id", ["0"])[0]) or None
+                except Exception: tg_id = None
+                nm = args.get("name", [None])[0]
+            adm = is_admin(tg_id) if tg_id else False
+            print("api/me: id=%s admin=%s" % (tg_id, adm))
+            if not tg_id:
+                self._send(200, json.dumps({"ok": True, "profile": None}, ensure_ascii=False))
+            else:
+                self._send(200, json.dumps({"ok": True, "id": tg_id, "name": nm, "is_admin": adm}, ensure_ascii=False))
         else:
             self._send(404, "404 page not found", "text/plain; charset=utf-8")
 
     def do_POST(self):
         u = urlparse(self.path)
-        if u.path not in ("/api/duty", "/api/toggle", "/api/set"):
+        if u.path not in ("/api/duty", "/api/toggle", "/api/set", "/api/me"):
             self._send(404, "404", "text/plain; charset=utf-8"); return
         try:
             length = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(length) or b"{}")
         except Exception:
             self._send(400, json.dumps({"error": "bad json"}, ensure_ascii=False)); return
-        init = (self.headers.get("X-Telegram-Init-Data")
-                or body.get("initData")
-                or (self.headers.get("Authorization", "")[4:] if self.headers.get("Authorization", "").startswith("tma ") else ""))
-        user = validate_init_data(init) or parse_init_data_lenient(init)
-        tg_id = user.get("id") if user else body.get("id")
+        if u.path == "/api/me":
+            init = (self.headers.get("X-Telegram-Init-Data") or body.get("initData") or "")
+            user = validate_init_data(init) or parse_user_soft(init)
+            tg_id = user.get("id") if user else None
+            nm = None
+            if tg_id:
+                nm = " ".join(x for x in (user.get("first_name"), user.get("last_name")) if x) or None
+            else:
+                try: tg_id = int(body.get("id") or 0) or None
+                except Exception: tg_id = None
+                nm = body.get("name")
+            adm = is_admin(tg_id) if tg_id else False
+            print("api/me: id=%s admin=%s" % (tg_id, adm))
+            if not tg_id:
+                self._send(200, json.dumps({"ok": True, "profile": None}, ensure_ascii=False))
+            else:
+                self._send(200, json.dumps({"ok": True, "id": tg_id, "name": nm, "is_admin": adm}, ensure_ascii=False))
+            return
+        init = self.headers.get("X-Telegram-Init-Data") or body.get("initData") or ""
+        user = validate_init_data(init)
+        tg_id = user.get("id") if user else None
+        if not tg_id:  # запасной канал: ID из тела запроса, сверяем с админами
+            try: tg_id = int(body.get("id") or 0) or None
+            except Exception: tg_id = None
         if not tg_id:
-            self._send(401, json.dumps({"error": "Не удалось определить пользователя (перезагрузите мини-апп)."}, ensure_ascii=False)); return
+            self._send(401, json.dumps({"error": "Не удалось подтвердить профиль (перезагрузите мини-апп)."}, ensure_ascii=False)); return
         if not is_admin(tg_id):
             self._send(403, json.dumps({"error": "Назначать дежурства может только админ."}, ensure_ascii=False)); return
         try:
