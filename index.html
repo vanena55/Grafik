@@ -151,7 +151,7 @@ function renderMe() {
     ? "Вы: " + (profile.name || "ID " + profile.id) + " — админ ✅"
     : (profile.name ? "Вы: " + profile.name + " — сотрудник" : "Вы: ID " + profile.id + " — не привязаны. Отправьте боту /я Фамилия");
   document.getElementById("roleHint").textContent = profile.admin
-    ? "Вы админ — тапайте клетки"
+    ? "Вы админ — одинарный тап: дежурство, двойной: «не могу»"
     : (profile.name ? "Тапайте клетки своей строки — это «не могу»" : "Сначала привяжите себя: /я Фамилия");
 }
 
@@ -170,17 +170,35 @@ function shiftMonth(d) {
   load();
 }
 
-async function toggle(staffId, day) {
+async function toggle(staffId, day, mode) {
   if (!profile || !profile.id) { toast("Откройте график кнопкой в боте", true); return; }
   try {
     const r = await fetch("/api/toggle", {
       method: "POST", headers: {"Content-Type":"application/json"},
-      body: JSON.stringify({ staff_id: staffId, day: day, uid: profile.id, initData: (tg && tg.initData) || "" })
+      body: JSON.stringify({ staff_id: staffId, day: day, uid: profile.id, mode: mode || "", initData: (tg && tg.initData) || "" })
     });
     const j = await r.json();
     if (!r.ok) { toast(j.error || "Не получилось", true); return; }
     await load();
   } catch(e) { toast("Сервер не ответил", true); }
+}
+
+// одинарный тап — дежурство (админ) или «не могу» на своей строке;
+// двойной тап по одной клетке за 450 мс — отметить «не могу» (админ)
+let pendingTap = null;
+function tapCell(staffId, day) {
+  if (!profile || !profile.admin) { toggle(staffId, day); return; }
+  if (pendingTap && pendingTap.staffId === staffId && pendingTap.day === day && Date.now() - pendingTap.t < 450) {
+    clearTimeout(pendingTap.timer);
+    pendingTap = null;
+    toggle(staffId, day, "busy");
+    return;
+  }
+  if (pendingTap) { clearTimeout(pendingTap.timer); pendingTap = null; }
+  pendingTap = {
+    staffId: staffId, day: day, t: Date.now(),
+    timer: setTimeout(function() { pendingTap = null; toggle(staffId, day); }, 400)
+  };
 }
 
 function dutyHours(d) { return isOff(d.slice(0,4), +d.slice(5,7), +d.slice(8,10)) ? 24 : 16; }
@@ -220,7 +238,7 @@ function render() {
       else if (unMap[s.id] && unMap[s.id].busy.has(ds)) { inner.push("<span class='unavail'></span>"); }
       inner.push("</div>");
       const clickable = isAdmin || mine;
-      html += "<td class='" + cls + "'" + (clickable ? " onclick='toggle(" + s.id + ",\"" + ds + "\")'" : "") + ">" + inner.join("") + "</td>";
+      html += "<td class='" + cls + "'" + (clickable ? " onclick='tapCell(" + s.id + ",\"" + ds + "\")'" : "") + ">" + inner.join("") + "</td>";
     }
     html += "<td class='hours" + (hours > norm ? " over" : "") + "'>" + hours + "</td></tr>";
   }

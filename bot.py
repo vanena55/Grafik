@@ -718,6 +718,19 @@ class Handler(BaseHTTPRequestHandler):
         own = bool(me) and me["id"] == staff_id
         if not admin and not own:
             self._send(403, json.dumps({"error": "Тапать можно только свою строку. Назначение дежурств — за админом."}, ensure_ascii=False)); return
+        mode = str(body.get("mode") or "").strip()
+        # двойной тап админа: отметить/снять «не могу» на любой строке
+        if admin and mode == "busy":
+            if q("SELECT 1 FROM duties WHERE staff_id=? AND day=?", (staff_id, day), one=True):
+                self._send(409, json.dumps({"error": "Здесь дежурство — сначала снимите его одинарным тапом."}, ensure_ascii=False)); return
+            u_row = q("SELECT kind FROM unavail WHERE staff_id=? AND day=?", (staff_id, day), one=True)
+            if u_row:
+                if u_row["kind"] == "vac":
+                    self._send(409, json.dumps({"error": "Это отпуск — снимите его одинарным тапом."}, ensure_ascii=False)); return
+                execq("DELETE FROM unavail WHERE staff_id=? AND day=? AND kind='busy'", (staff_id, day))
+                self._send(200, json.dumps({"ok": True, "duty": False, "unavail": False}, ensure_ascii=False)); return
+            execq("INSERT INTO unavail(staff_id, day, kind, created_at) VALUES(?,?,?,?)", (staff_id, day, "busy", today_iso()))
+            self._send(200, json.dumps({"ok": True, "duty": False, "unavail": True}, ensure_ascii=False)); return
 
         if q("SELECT 1 FROM duties WHERE staff_id=? AND day=?", (staff_id, day), one=True):
             if not admin:
