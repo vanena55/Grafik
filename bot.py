@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
 # ============================================================
 #  ГРАФИК ОАиР КМХЦ — бот дежурств и отпусков
-#  • группа: сотрудники пишут «не могу 6, 7 января», «в отпуск с 5 по 20»
-#  • мини-апп: кнопка «📅 Открыть график» — в личке И в группе
-#  • в группе каждый видит себя сам: бот определяет человека по подписи Telegram
-#  • база хранится в постоянной папке data/ и ПЕРЕЖИВАЕТ деплои
+#  • база живёт в data/schedule.db и переживает деплои
+#  • мини-апп: /график или кнопка под полем ввода
+#  • в группах кнопки — текстовые (web_app-кнопки в группах
+#    Telegram не поддерживает, поэтому именно так они работают)
 # ============================================================
 import os, re, json, sqlite3, hmac, hashlib, logging, threading, shutil
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote_plus
 
@@ -33,7 +33,7 @@ SEED_STAFF = [
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("schedule")
 
-# ---------------- постоянное хранилище базы ----------------
+# ---------------- постоянное хранилище ----------------
 def _pick_db_path():
     env = os.environ.get("DB_PATH", "")
     if env:
@@ -63,7 +63,6 @@ def _migrate_old_db():
         except Exception as e:
             log.warning("db: не удалось перенести старую базу: %s", e)
 
-# ---------------- база ----------------
 def q(sql, args=(), one=False):
     con = sqlite3.connect(DB_NAME); con.row_factory = sqlite3.Row
     cur = con.execute(sql, args); rows = cur.fetchall(); con.close()
@@ -86,7 +85,6 @@ def init_db():
     execq("""CREATE TABLE IF NOT EXISTS admins(tg_id INTEGER UNIQUE, created_at TEXT)""")
 
 def find_staff(name_part):
-    """Поиск фамилии без учёта регистра — корректно для кириллицы."""
     s = (name_part or "").strip().casefold()
     if not s: return []
     rows = [dict(r) for r in q("SELECT * FROM staff ORDER BY id")]
@@ -142,15 +140,13 @@ def parse_dates(text, year_hint=None):
     t = text.lower()
     t = re.sub(r"[\u2010-\u2015]", "-", t)
     dates, months_found = [], []
-
     for d, m, y in re.findall(r"\b(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?\b", t):
         month = int(m); year = int(y) + 2000 if y and int(y) < 100 else (int(y) if y else _year_for(month, year_hint))
         months_found.append(month)
         try: dates.append(date(year, month, int(d)))
         except ValueError: pass
-
-    for a, b, mon in re.findall(r"\b(?:с\s*)?(\d{1,2})\s*(?:по|—|-)\s*(\d{1,2})\s*(?:([а-яё]+))?\.?", t):
-        month = None; year = None
+    for a, b, mon in re.findall(r"\b(?:с\s*)?(\d{1,2})\s*(?:по|—|-)\s*(\d{1,2})\s*(?:([а-яё]+))?", t):
+        month = None
         if mon and mon in MONTHS:
             month = MONTHS[mon]; months_found.append(month)
         if month:
@@ -158,7 +154,6 @@ def parse_dates(text, year_hint=None):
             for day in range(int(a), int(b) + 1):
                 try: dates.append(date(year, month, day))
                 except ValueError: pass
-
     for pre, mon, body in re.findall(r"([а-яё\d,\s\-]*)?\b([а-яё]+)\s+([\d,\s\-]+)", t):
         if mon in MONTHS:
             month = MONTHS[mon]; months_found.append(month)
@@ -166,7 +161,6 @@ def parse_dates(text, year_hint=None):
             for num in re.findall(r"\d{1,2}", body):
                 try: dates.append(date(year, month, int(num)))
                 except ValueError: pass
-
     plain_nums = re.findall(r"(?<![\d.])(\d{1,2})(?![\d.])", re.sub(r"20\d{2}", "", t))
     if not dates and plain_nums:
         tm = date.today()
@@ -178,7 +172,6 @@ def parse_dates(text, year_hint=None):
         for num in plain_nums:
             try: dates.append(date(year, month, int(num)))
             except ValueError: pass
-
     seen, out = set(), []
     for d in sorted(dates):
         if d not in seen and date.today().year - 1 <= d.year <= date.today().year + 2:
@@ -197,51 +190,64 @@ def confirm_keyboard(cb_data):
     kb.add(types.InlineKeyboardButton("✗ Отменить", callback_data=cb_data))
     return kb
 
-def main_keyboard():
-    """Постоянная клавиатура под полем ввода — и в личке, и в группе."""
-    kb = types.ReplyKeyboardMarkup(resize_keyboard=True)
-    kb.add(types.KeyboardButton("📅 Открыть график"))
-    kb.add(types.KeyboardButton("📊 Сводка"), types.KeyboardButton("ℹ️ Помощь"))
-    return kb
-
 def apply_bot_commands():
-    """Меню команд: только латиница — Telegram не принимает кириллицу в списке."""
+    """Меню команд: латинские имена (Telegram не показывает кириллицу в меню)."""
     try:
         bot.set_my_commands([
-            types.BotCommand("start",    "помощь и список команд"),
+            types.BotCommand("start", "помощь и список команд"),
             types.BotCommand("schedule", "открыть график (мини-апп)"),
-            types.BotCommand("unavail",  "не могу дежурить: даты"),
-            types.BotCommand("available","снять запрет: даты"),
+            types.BotCommand("unavail", "не могу дежурить: даты"),
+            types.BotCommand("available", "снять запрет: даты"),
             types.BotCommand("vacation", "отпуск с … по …"),
-            types.BotCommand("all",      "сводка по всем"),
-            types.BotCommand("id",       "ваш Telegram ID"),
-            types.BotCommand("backup",   "резервная копия базы"),
+            types.BotCommand("all", "сводка по отделу"),
+            types.BotCommand("id", "ваш Telegram ID"),
+            types.BotCommand("backup", "резервная копия базы"),
         ])
         log.info("commands: меню обновлено")
     except Exception as e:
         log.warning("commands: не удалось обновить меню: %s", e)
 
+HELP_TEXT = (
+    "📅 <b>График дежурств ОАиР КМХЦ</b>\n\n"
+    "Пишите обычными словами (в группе или мне в личку):\n"
+    "• <code>не могу 6, 7 января</code> — дни, когда не сможете дежурить\n"
+    "• <code>в отпуск с 5 по 20 июля</code>\n"
+    "• <code>могу 6 января</code> — снять запрет на эти дни\n\n"
+    "Команды:\n"
+    "<code>/я Фамилия</code> — привязать себя к строке графика (один раз)\n"
+    "<code>/график</code> — открыть график в мини-аппе\n"
+    "<code>/немогу даты</code>, <code>/отпуск с … по …</code> — то же самое командой\n"
+    "<code>/все</code> — сводка по всем\n"
+    "<code>/id</code> — ваш Telegram ID\n\n"
+    "<i>Админам:</i>\n"
+    "<code>/дежурство Фамилия 03.01-08.01</code>\n"
+    "<code>/привязать Фамилия</code> (reply на сообщение человека)\n"
+    "<code>/удалить_сотрудника Имя</code>, <code>/удалить_немогу Имя даты</code>\n"
+    "<code>/админ КОД</code> — стать админом\n"
+    "<code>/бэкап</code> — скачать резервную копию базы"
+)
+
+def main_keyboard():
+    """Кнопки под полем ввода — текстовые, работают и в группе, и в личке."""
+    kb = types.ReplyKeyboardMarkup(resize_keyboard=True, is_persistent=True)
+    kb.add(types.KeyboardButton("📅 Открыть график"))
+    kb.add(types.KeyboardButton("📊 Сводка"), types.KeyboardButton("ℹ️ Помощь"))
+    return kb
+
 @bot.message_handler(commands=["start", "help"])
 def cmd_help(m):
-    bot.send_message(m.chat.id,
-        "📅 <b>График дежурств ОАиР КМХЦ</b>\n\n"
-        "Пишите обычными словами (в группе или мне в личку):\n"
-        "• <code>не могу 6, 7 января</code> — дни, когда не сможете дежурить\n"
-        "• <code>в отпуск с 5 по 20 июля</code>\n"
-        "• <code>могу 6 января</code> — снять запрет на эти дни\n\n"
-        "Команды:\n"
-        "<code>/я Фамилия</code> — привязать себя к строке графика (один раз)\n"
-        "<code>/график</code> или кнопка «📅 Открыть график» — мини-апп\n"
-        "<code>/немогу даты</code>, <code>/отпуск с … по …</code> — то же самое командой\n"
-        "<code>/все</code> — сводка по всем\n"
-        "<code>/id</code> — ваш Telegram ID\n\n"
-        "<i>Админам:</i>\n"
-        "<code>/дежурство Фамилия 03.01-08.01</code>\n"
-        "<code>/привязать Фамилия</code> (reply на сообщение человека)\n"
-        "<code>/удалить_сотрудника Имя</code>, <code>/удалить_немогу Имя даты</code>\n"
-        "<code>/админ КОД</code> — стать админом\n"
-        "<code>/бэкап</code> — скачать резервную копию базы",
-        reply_markup=main_keyboard())
+    bot.send_message(m.chat.id, HELP_TEXT, reply_markup=main_keyboard())
+
+@bot.message_handler(commands=["schedule", "график"])
+def cmd_schedule(m):
+    if WEBAPP_URL:
+        sep = "&" if "?" in WEBAPP_URL else "?"
+        url = "%s%suid=%d" % (WEBAPP_URL, sep, m.from_user.id)
+        kb = types.InlineKeyboardMarkup()
+        kb.add(types.InlineKeyboardButton("📅 Открыть график", web_app=types.WebAppInfo(url=url)))
+        bot.send_message(m.chat.id, "График дежурств:", reply_markup=kb)
+    else:
+        bot.send_message(m.chat.id, "Мини-апп ещё не настроен: в переменные окружения Bothost добавьте WEBAPP_URL.")
 
 @bot.message_handler(commands=["id"])
 def cmd_id(m):
@@ -300,11 +306,9 @@ def handle_unavail(m, kind):
             execq("INSERT INTO unavail(staff_id, day, kind, created_at) VALUES(?,?,?,?)",
                   (person["id"], d.isoformat(), kind, today_iso()))
     d0, d1 = min(dates), max(dates)
-    txt = "✅ %s: %s на %s (%d дн.)" % (
-        esc(person["name"]), word,
-        d0.strftime("%d.%m.%Y") if d0 == d1 else "%s–%s" % (d0.strftime("%d.%m"), d1.strftime("%d.%m.%Y")),
-        len(dates))
-    bot.reply_to(m, txt, reply_markup=confirm_keyboard("cancel:%s:%d:%s:%s" % (kind, person["id"], d0.isoformat(), d1.isoformat())))
+    rng = d0.strftime("%d.%m.%Y") if d0 == d1 else "%s–%s" % (d0.strftime("%d.%m"), d1.strftime("%d.%m.%Y"))
+    bot.reply_to(m, "✅ %s: %s на %s (%d дн.)" % (esc(person["name"]), word, rng, len(dates)),
+                 reply_markup=confirm_keyboard("cancel:%s:%d:%s:%s" % (kind, person["id"], d0.isoformat(), d1.isoformat())))
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("cancel:"))
 def cb_cancel(c):
@@ -339,25 +343,6 @@ def cmd_mogu(m):
         bot.reply_to(m, "✅ %s: снято «не могу» на %s (%d дн.)" % (esc(person["name"]), ", ".join(d.strftime("%d.%m.%Y") for d in dates), removed))
     else:
         bot.reply_to(m, "На эти дни запретов и не было. Назначить дежурство может админ — тапом в графике: /график")
-
-@bot.message_handler(commands=["график", "schedule"])
-def cmd_schedule(m):
-    if not WEBAPP_URL:
-        bot.send_message(m.chat.id, "Мини-апп ещё не настроен: в переменные окружения Bothost добавьте WEBAPP_URL.")
-        return
-    if m.chat.type == "private":
-        # в личке — персональная ссылка с uid (запасной канал идентификации)
-        sep = "&" if "?" in WEBAPP_URL else "?"
-        url = "%s%suid=%d" % (WEBAPP_URL, sep, m.from_user.id)
-        note = "График дежурств:"
-    else:
-        # в группе ссылка БЕЗ uid: Telegram сам подписывает открывшего,
-        # и каждый видит в графике именно себя
-        url = WEBAPP_URL
-        note = "График дежурств — каждый видит свою строку (если привязан через /я Фамилия):"
-    kb = types.InlineKeyboardMarkup()
-    kb.add(types.InlineKeyboardButton("📅 Открыть график", web_app=types.WebAppInfo(url=url)))
-    bot.send_message(m.chat.id, note, reply_markup=kb)
 
 @bot.message_handler(commands=["бэкап", "backup"])
 def cmd_backup(m):
@@ -471,15 +456,23 @@ def cmd_del_unavail(m):
             execq("DELETE FROM unavail WHERE id=?", (cur["id"],)); removed += 1
     bot.reply_to(m, "🗑 У «%s» убрано записей: %d." % (esc(rows[0]["name"]), removed))
 
+# ---------- текстовые кнопки и свободный текст ----------
+BTN_MAP = {
+    "📅 открыть график": "schedule",
+    "📊 сводка": "all",
+    "ℹ️ помощь": "help",
+}
+
 @bot.message_handler(content_types=["text"])
 def cmd_text(m):
     t = m.text.strip().lower()
-    if t in ("📅 открыть график", "открыть график"):
+    btn = BTN_MAP.get(t)
+    if btn == "schedule":
         cmd_schedule(m); return
-    if t == "📊 сводка":
+    if btn == "all":
         cmd_all(m); return
-    if t == "ℹ️ помощь":
-        cmd_help(m); return
+    if btn == "help":
+        bot.send_message(m.chat.id, HELP_TEXT, reply_markup=main_keyboard()); return
     if re.match(r"^(не ставить|не могу|немогу|не_могу)", t):
         handle_unavail(m, "busy")
     elif re.match(r"^могу\b", t):
@@ -510,6 +503,7 @@ def find_index_html():
     return None
 
 def schedule_json(year, month):
+    import calendar
     staff = [dict(r) for r in q("SELECT id, name, tg_id FROM staff ORDER BY id")]
     duties = {}
     for r in q("SELECT staff_id, day FROM duties"):
@@ -518,13 +512,11 @@ def schedule_json(year, month):
     for r in q("SELECT staff_id, day, kind FROM unavail"):
         unavail.setdefault(r["staff_id"], {}).setdefault(r["kind"], []).append(r["day"])
     admins = [r["tg_id"] for r in q("SELECT tg_id FROM admins")] + ADMIN_IDS
-    import calendar
     return {"year": year, "month": month,
             "days": [date(year, month, d).isoformat() for d in range(1, calendar.monthrange(year, month)[1] + 1)],
             "staff": staff, "duties": duties, "unavail": unavail, "admins": admins}
 
 def extract_uid(body, query_string=""):
-    """Достаёт uid из тела запроса или адресной строки — запасной канал, если подписи нет."""
     uid = None
     try:
         if isinstance(body, dict):
@@ -542,10 +534,10 @@ def extract_uid(body, query_string=""):
     except Exception:
         return None
 
-def identify(body, query_string=""):
-    """Кто перед нами: сначала подпись Telegram, затем запасной uid."""
-    init = (body or {}).get("initData", "") if isinstance(body, dict) else ""
-    user = validate_init_data(init)
+def identify(body, query_string, headers):
+    """Подпись Telegram — в первую очередь, uid из ссылки — запасной канал."""
+    init = headers.get("X-Telegram-Init-Data") or (body.get("initData") if isinstance(body, dict) else "") or ""
+    user = validate_init_data(init) if init else None
     if user and user.get("id"):
         return int(user["id"])
     return extract_uid(body, query_string)
@@ -566,7 +558,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def profile_payload(self, tg_id):
-        srow = staff_by_tg(tg_id)
+        srow = staff_by_tg(tg_id) if tg_id else None
         return {"ok": True, "profile": {
             "id": tg_id,
             "name": (srow["name"] if srow else ""),
@@ -588,22 +580,16 @@ class Handler(BaseHTTPRequestHandler):
             year = int(args.get("year", [t.year])[0]); month = int(args.get("month", [t.month])[0])
             self._send(200, json.dumps(schedule_json(year, month), ensure_ascii=False))
         elif u.path == "/api/me":
-            init = self.headers.get("X-Telegram-Init-Data") or ""
-            user = validate_init_data(init)
-            uid = int(user["id"]) if user and user.get("id") else None
-            if not uid:
-                qs = parse_qs(u.query)
-                if qs.get("uid"):
-                    try: uid = int(qs["uid"][0])
-                    except Exception: uid = None
+            uid = identify({}, u.query, self.headers)
+            log.info("api/me: id=%s admin=%s", uid, bool(uid) and is_admin(uid))
             self._send(200, json.dumps(self.profile_payload(uid), ensure_ascii=False))
         else:
             self._send(404, "404 page not found", "text/plain; charset=utf-8")
 
     def do_POST(self):
         u = urlparse(self.path)
-        if u.path not in ("/api/duty", "/api/toggle", "/api/set", "/api/me"):
-            self._send(404, "404", "text/plain; charset=utf-8"); return
+        if u.path not in ("/api/duty", "/api/toggle", "/api/me"):
+            self._send(404, json.dumps({"error": "404"}, ensure_ascii=False)); return
         try:
             length = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(length) or b"{}")
@@ -611,27 +597,30 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, json.dumps({"error": "bad json"}, ensure_ascii=False)); return
 
         if u.path == "/api/me":
-            tg_id = identify(body, u.query)
-            log.info("api/me: id=%s admin=%s", tg_id, bool(tg_id) and is_admin(tg_id))
-            self._send(200, json.dumps(self.profile_payload(tg_id), ensure_ascii=False))
+            uid = identify(body, u.query, self.headers)
+            log.info("api/me: id=%s admin=%s", uid, bool(uid) and is_admin(uid))
+            self._send(200, json.dumps(self.profile_payload(uid), ensure_ascii=False))
             return
 
-        # профиль: подписанный initData (приоритет), затем запасные каналы
-        tg_id = identify(body, u.query)
+        tg_id = identify(body, u.query, self.headers)
         if not tg_id:
             self._send(401, json.dumps({"error": "Не удалось определить, кто вы. Откройте график кнопкой в боте."}, ensure_ascii=False)); return
+        try:
+            staff_id = int(body.get("staff_id") or body.get("staffId"))
+            day = str(body.get("day"))
+            datetime.strptime(day, "%Y-%m-%d")
+        except Exception:
+            self._send(400, json.dumps({"error": "Неверные данные."}, ensure_ascii=False)); return
+
         admin = is_admin(tg_id)
 
-        if u.path in ("/api/duty", "/api/set"):
-            # старый канал: только админ, только дежурства
+        if u.path == "/api/duty":
             if not admin:
                 self._send(403, json.dumps({"error": "Назначать дежурства может только админ."}, ensure_ascii=False)); return
-            try:
-                staff_id = int(body.get("staff_id") or body.get("staffId"))
-                day = str(body.get("day"))
-                datetime.strptime(day, "%Y-%m-%d")
-            except Exception:
-                self._send(400, json.dumps({"error": "Неверные данные."}, ensure_ascii=False)); return
+            u_row = q("SELECT kind FROM unavail WHERE staff_id=? AND day=?", (staff_id, day), one=True)
+            if u_row:
+                self._send(409, json.dumps({"error": "На этот день уже стоит «%s». Сначала уберите запись." %
+                                            ("отпуск" if u_row["kind"] == "vac" else "не может")}, ensure_ascii=False)); return
             if q("SELECT 1 FROM duties WHERE staff_id=? AND day=?", (staff_id, day), one=True):
                 execq("DELETE FROM duties WHERE staff_id=? AND day=?", (staff_id, day))
                 self._send(200, json.dumps({"ok": True, "duty": False}, ensure_ascii=False))
@@ -640,51 +629,43 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, json.dumps({"ok": True, "duty": True}, ensure_ascii=False))
             return
 
-        # ---- /api/toggle: единая логика для админа и сотрудника ----
-        try:
-            staff_id = int(body.get("staff_id") or body.get("staffId"))
-            day = str(body.get("day"))
-            datetime.strptime(day, "%Y-%m-%d")
-        except Exception:
-            self._send(400, json.dumps({"error": "Неверные данные."}, ensure_ascii=False)); return
-        srow = q("SELECT * FROM staff WHERE id=?", (staff_id,), one=True)
-        if not srow:
-            self._send(404, json.dumps({"error": "Сотрудник не найден."}, ensure_ascii=False)); return
-
-        duty = q("SELECT 1 FROM duties WHERE staff_id=? AND day=?", (staff_id, day), one=True)
-        una = q("SELECT id, kind FROM unavail WHERE staff_id=? AND day=?", (staff_id, day), one=True)
-
+        # /api/toggle — умный тап: админ правит всё, сотрудник — только свою строку
         if admin:
-            if duty:
+            if q("SELECT 1 FROM duties WHERE staff_id=? AND day=?", (staff_id, day), one=True):
                 execq("DELETE FROM duties WHERE staff_id=? AND day=?", (staff_id, day))
                 self._send(200, json.dumps({"ok": True, "duty": False}, ensure_ascii=False))
-            elif una:
-                execq("DELETE FROM unavail WHERE id=?", (una["id"],))
+                return
+            u_row = q("SELECT id, kind FROM unavail WHERE staff_id=? AND day=?", (staff_id, day), one=True)
+            if u_row:
+                execq("DELETE FROM unavail WHERE id=?", (u_row["id"],))
                 self._send(200, json.dumps({"ok": True, "unavail": False}, ensure_ascii=False))
-            else:
-                execq("INSERT OR IGNORE INTO duties(staff_id, day) VALUES(?,?)", (staff_id, day))
-                self._send(200, json.dumps({"ok": True, "duty": True}, ensure_ascii=False))
-        else:
-            # сотрудник: только своя строка, только «не могу»
-            me = staff_by_tg(tg_id)
-            if not me or me["id"] != staff_id:
-                self._send(403, json.dumps({"error": "Отмечать можно только свою строку."}, ensure_ascii=False)); return
-            if duty:
-                self._send(409, json.dumps({"error": "Здесь дежурство — его назначил админ."}, ensure_ascii=False)); return
-            if una:
-                execq("DELETE FROM unavail WHERE id=?", (una["id"],))
-                self._send(200, json.dumps({"ok": True, "unavail": False}, ensure_ascii=False))
-            else:
-                execq("INSERT INTO unavail(staff_id, day, kind, created_at) VALUES(?,?,?,?)",
-                      (staff_id, day, "busy", today_iso()))
-                self._send(200, json.dumps({"ok": True, "unavail": True}, ensure_ascii=False))
+                return
+            execq("INSERT OR IGNORE INTO duties(staff_id, day) VALUES(?,?)", (staff_id, day))
+            self._send(200, json.dumps({"ok": True, "duty": True}, ensure_ascii=False))
+            return
+
+        srow = staff_by_tg(tg_id)
+        if not srow:
+            self._send(403, json.dumps({"error": "Сначала привяжите себя: /я Фамилия"}, ensure_ascii=False)); return
+        if srow["id"] != staff_id:
+            self._send(403, json.dumps({"error": "Тапать можно только свою строку 🙂"}, ensure_ascii=False)); return
+        if q("SELECT 1 FROM duties WHERE staff_id=? AND day=?", (staff_id, day), one=True):
+            self._send(409, json.dumps({"error": "Здесь дежурство — его назначил админ. Если день не подходит, напишите об этом в группу."}, ensure_ascii=False)); return
+        u_row = q("SELECT id, kind FROM unavail WHERE staff_id=? AND day=?", (staff_id, day), one=True)
+        if u_row:
+            if u_row["kind"] == "vac":
+                self._send(409, json.dumps({"error": "Это ваш отпуск — его снимает админ командой /удалить_немогу."}, ensure_ascii=False)); return
+            execq("DELETE FROM unavail WHERE id=?", (u_row["id"],))
+            self._send(200, json.dumps({"ok": True, "unavail": False}, ensure_ascii=False))
+            return
+        execq("INSERT INTO unavail(staff_id, day, kind, created_at) VALUES(?,?,?,?)", (staff_id, day, "busy", today_iso()))
+        self._send(200, json.dumps({"ok": True, "unavail": True}, ensure_ascii=False))
 
 def start_web():
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     log.info("miniapp: раздаю график на порту %d", PORT)
     srv.serve_forever()
 
-# ---------------- наполнение базы ----------------
 def seed_staff():
     _migrate_old_db()
     init_db()
