@@ -57,9 +57,16 @@ def init_db():
     execq("""CREATE TABLE IF NOT EXISTS admins(tg_id INTEGER UNIQUE, created_at TEXT)""")
 
 def find_staff(name_part):
-    s = (name_part or "").strip().lower()
+    """Поиск по фамилии без учёта регистра.
+    Внимание: встроенный lower() в SQLite понимает только латиницу,
+    поэтому кириллицу сравниваем в Python через casefold()."""
+    s = (name_part or "").strip().casefold()
     if not s: return []
-    return [dict(r) for r in q("SELECT * FROM staff WHERE lower(name) LIKE ? ORDER BY id", ("%" + s + "%",))]
+    hits = []
+    for r in q("SELECT * FROM staff ORDER BY id"):
+        if s in (r["name"] or "").casefold():
+            hits.append(dict(r))
+    return hits
 
 def staff_by_tg(tg_id):
     return q("SELECT * FROM staff WHERE tg_id=?", (tg_id,), one=True)
@@ -213,6 +220,10 @@ def cmd_link_me(m):
     """Привязка своего аккаунта к фамилии из штатного списка."""
     arg = cmd_args(m)
     rows = find_staff(arg) if arg else []
+    if len(rows) > 1:
+        bot.reply_to(m, "Найдено несколько — уточните, кого из них вы:\n" +
+                        "\n".join("• %s" % esc(r["name"]) for r in rows[:10]))
+        return
     if len(rows) != 1:
         bot.reply_to(m, "Укажите свою фамилию из списка: <code>/я Карапетян</code>")
         return
@@ -299,10 +310,8 @@ def cmd_mogu(m):
 @bot.message_handler(commands=["график"])
 def cmd_schedule(m):
     if WEBAPP_URL:
-        # ваш ID вшивается прямо в ссылку — страница узнаёт вас даже без initData
-        url = WEBAPP_URL + ("&" if "?" in WEBAPP_URL else "?") + "uid=%d" % m.from_user.id
         kb = types.InlineKeyboardMarkup()
-        kb.add(types.InlineKeyboardButton("📅 Открыть график", web_app=types.WebAppInfo(url=url)))
+        kb.add(types.InlineKeyboardButton("📅 Открыть график", web_app=types.WebAppInfo(url=WEBAPP_URL)))
         bot.send_message(m.chat.id, "График дежурств:", reply_markup=kb)
     else:
         bot.send_message(m.chat.id, "Мини-апп ещё не настроен: в переменные окружения Bothost добавьте WEBAPP_URL.")
@@ -467,24 +476,6 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _resolve_user(self, body, u):
-        """Профиль: сначала подписанный initData, затем uid из ссылки или тела запроса."""
-        init = self.headers.get("X-Telegram-Init-Data") or body.get("initData") or ""
-        user = validate_init_data(init)
-        if user and user.get("id"):
-            return int(user["id"])
-        try:
-            uid = int(body.get("uid") or 0)
-            if uid: return uid
-        except Exception:
-            pass
-        try:
-            uid = int(parse_qs(u.query).get("uid", [0])[0] or 0)
-            if uid: return uid
-        except Exception:
-            pass
-        return 0
-
     def do_GET(self):
         u = urlparse(self.path)
         if u.path in ("/", "/index.html", "/miniapp"):
@@ -499,39 +490,23 @@ class Handler(BaseHTTPRequestHandler):
             t = date.today()
             year = int(args.get("year", [t.year])[0]); month = int(args.get("month", [t.month])[0])
             self._send(200, json.dumps(schedule_json(year, month), ensure_ascii=False))
-        elif u.path == "/api/me":
-            args = parse_qs(u.query)
-            init = self.headers.get("X-Telegram-Init-Data", "")
-            user = validate_init_data(init)
-            uid, nm = 0, ""
-            if user and user.get("id"):
-                uid = int(user["id"]); nm = user.get("first_name") or ""
-            if not uid:
-                try: uid = int(args.get("uid", [0])[0] or 0)
-                except Exception: uid = 0
-            if uid and not nm:
-                r = q("SELECT name FROM staff WHERE tg_id=?", (uid,), one=True)
-                nm = r["name"] if r else ""
-            admin = is_admin(uid) if uid else False
-            log.info("api/me: id=%s admin=%s", uid, admin)
-            self._send(200, json.dumps({"ok": True,
-                                        "profile": ({"id": uid, "name": nm} if uid else None),
-                                        "is_admin": admin}, ensure_ascii=False))
         else:
             self._send(404, "404 page not found", "text/plain; charset=utf-8")
 
     def do_POST(self):
         u = urlparse(self.path)
-        if u.path not in ("/api/duty", "/api/toggle", "/api/set"):
+        if u.path not in ("/api/duty", "/api/toggle"):
             self._send(404, "404", "text/plain; charset=utf-8"); return
         try:
             length = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(length) or b"{}")
         except Exception:
             self._send(400, json.dumps({"error": "bad json"}, ensure_ascii=False)); return
-        tg_id = self._resolve_user(body, u)
-        if not tg_id:
-            self._send(401, json.dumps({"error": "Не удалось подтвердить профиль — откройте график кнопкой в боте."}, ensure_ascii=False)); return
+        init = self.headers.get("X-Telegram-Init-Data") or body.get("initData") or ""
+        user = validate_init_data(init)
+        if not user:
+            self._send(401, json.dumps({"error": "Не удалось подтвердить права (перезагрузите мини-апп)."}, ensure_ascii=False)); return
+        tg_id = user.get("id")
         if not is_admin(tg_id):
             self._send(403, json.dumps({"error": "Назначать дежурства может только админ."}, ensure_ascii=False)); return
         try:
