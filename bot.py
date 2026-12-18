@@ -8,7 +8,7 @@
 #  • админы: тапают любые строки, команды /дежурство, /привязать и т.д.
 #  • база хранится в постоянной папке data/ и переживает деплои
 # ============================================================
-import os, re, json, sqlite3, hmac, hashlib, logging, threading, shutil
+import os, re, json, sqlite3, hmac, hashlib, logging, threading, shutil, time, uuid
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote_plus
@@ -36,6 +36,14 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger("schedule")
 
 BOT_USERNAME = ""  # заполнится при старте через get_me()
+
+# батчи кнопки «✗ Отменить»: bid -> {"kind", "staff_id", "days", "ts"} —
+# отменяются только дни конкретного сообщения, живёт 24 часа в памяти
+_BATCHES = {}
+
+
+def _fmt_days(days):
+    return ", ".join(d.strftime("%d.%m") for d in days)
 
 # ---------------- постоянное хранилище базы ----------------
 def _pick_db_path():
@@ -75,7 +83,8 @@ def q(sql, args=(), one=False):
 
 def execq(sql, args=()):
     con = sqlite3.connect(DB_NAME)
-    con.execute(sql, args); con.commit(); con.close()
+    cur = con.execute(sql, args); con.commit(); con.close()
+    return cur.rowcount
 
 def init_db():
     execq("""CREATE TABLE IF NOT EXISTS staff(
@@ -153,6 +162,24 @@ def parse_dates(text, year_hint=None):
         try: dates.append(date(year, month, int(d)))
         except ValueError: pass
 
+    # диапазон между полными датами одного месяца: «03.01-08.01» -> 3..8 января
+    for m in re.finditer(r"(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?\s*-\s*(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?", t):
+        d1, m1, y1, d2, m2, y2 = m.groups()
+        if m1 != m2:
+            continue
+        if y1 and y2:
+            yy1 = int(y1) + (2000 if int(y1) < 100 else 0)
+            yy2 = int(y2) + (2000 if int(y2) < 100 else 0)
+            if yy1 != yy2:
+                continue
+        month = int(m1)
+        year = int(y1) + 2000 if y1 and int(y1) < 100 else (int(y1) if y1 else _year_for(month, year_hint))
+        for dd in range(int(d1), int(d2) + 1):
+            try:
+                dates.append(date(year, month, dd))
+            except ValueError:
+                pass
+
     for a, b, mon in re.findall(r"\b(?:с\s*)?(\d{1,2})\s*(?:по|—|-)\s*(\d{1,2})\s*(?:([а-яё]+))?\.?", t):
         month = None
         if mon and mon in MONTHS:
@@ -171,7 +198,18 @@ def parse_dates(text, year_hint=None):
                 try: dates.append(date(year, month, int(num)))
                 except ValueError: pass
 
-    plain_nums = re.findall(r"(?<![\d.])(\d{1,2})(?![\d.])", re.sub(r"20\d{2}", "", t))
+    # числа ПЕРЕД месяцем: «20, 21 января», «12 числа декабря»
+    for nums, mon in re.findall(r"(\d{1,2}(?:\s*[,и\-]\s*\d{1,2})*)\s+(?:числ[аоу]*\s+)?([а-яё]+)", t):
+        if mon in MONTHS:
+            month = MONTHS[mon]; months_found.append(month)
+            year = _year_for(month, year_hint)
+            for num in re.findall(r"\d{1,2}", nums):
+                try:
+                    dates.append(date(year, month, int(num)))
+                except ValueError:
+                    pass
+
+    plain_nums = re.findall(r"(?<![\d.:])(\d{1,2})(?![\d.:])", re.sub(r"20\d{2}", "", t))
     if not dates and plain_nums:
         tm = date.today()
         if all(int(n) < tm.day for n in plain_nums) and not months_found:
@@ -303,28 +341,59 @@ def handle_unavail(m, kind):
         bot.reply_to(m, "Не понял даты. Пример: <code>не могу 6, 7 января</code> или <code>в отпуск с 5 по 20 июля</code>")
         return
     word = "не может" if kind == "busy" else "отпуск"
-    for d in dates:
-        if not q("SELECT 1 FROM duties WHERE staff_id=? AND day=?", (person["id"], d.isoformat()), one=True):
-            execq("INSERT INTO unavail(staff_id, day, kind, created_at) VALUES(?,?,?,?)",
-                  (person["id"], d.isoformat(), kind, today_iso()))
-    d0, d1 = min(dates), max(dates)
-    txt = "✅ %s: %s на %s (%d дн.)" % (
-        esc(person["name"]), word,
-        d0.strftime("%d.%m.%Y") if d0 == d1 else "%s–%s" % (d0.strftime("%d.%m"), d1.strftime("%d.%m.%Y")),
-        len(dates))
-    bot.reply_to(m, txt, reply_markup=confirm_keyboard("cancel:%s:%d:%s:%s" % (kind, person["id"], d0.isoformat(), d1.isoformat())))
+    inserted, existed, conflicts = [], [], []
+    for d in sorted(dates):
+        ds = d.isoformat()
+        if q("SELECT 1 FROM duties WHERE staff_id=? AND day=?", (person["id"], ds), one=True):
+            conflicts.append((d, "дежурство")); continue
+        cur = q("SELECT kind FROM unavail WHERE staff_id=? AND day=? LIMIT 1", (person["id"], ds), one=True)
+        if cur:
+            if cur["kind"] == kind:
+                existed.append(d)
+            else:
+                conflicts.append((d, "отпуск" if cur["kind"] == "vac" else "не может"))
+            continue
+        execq("INSERT INTO unavail(staff_id, day, kind, created_at) VALUES(?,?,?,?)",
+              (person["id"], ds, kind, today_iso()))
+        inserted.append(d)
+    if not inserted:
+        bits = []
+        if existed:
+            bits.append("Эти дни уже отмечены: %s." % _fmt_days(existed))
+        if conflicts:
+            bits.append("Занято: %s." % ", ".join("%s — %s" % (d.strftime("%d.%m"), lbl) for d, lbl in conflicts))
+        bot.reply_to(m, " ".join(bits) if bits else "Нечего записывать.")
+        return
+    parts = ["✅ <b>%s</b>: %s на %s (%d дн.)" % (esc(person["name"]), word, _fmt_days(inserted), len(inserted))]
+    if existed:
+        parts.append("Уже были отмечены: %s." % _fmt_days(existed))
+    if conflicts:
+        parts.append("Не трогаю (занято): %s." % ", ".join("%s — %s" % (d.strftime("%d.%m"), lbl) for d, lbl in conflicts))
+    bid = uuid.uuid4().hex[:12]
+    _BATCHES[bid] = {"kind": kind, "staff_id": person["id"], "days": [d.isoformat() for d in inserted], "ts": time.time()}
+    bot.reply_to(m, " ".join(parts), reply_markup=confirm_keyboard("cancel:%s:%d:%s" % (kind, person["id"], bid)))
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("cancel:"))
 def cb_cancel(c):
-    _, kind, sid, d0, d1 = c.data.split(":")
+    parts = c.data.split(":")
+    if len(parts) != 4:
+        bot.answer_callback_query(c.id, "Запись устарела."); return
+    _, kind, sid, bid = parts
+    now = time.time()
+    for k in [k for k, v in _BATCHES.items() if now - v["ts"] > 86400]:
+        _BATCHES.pop(k, None)
+    batch = _BATCHES.get(bid)
     person = staff_by_tg(c.from_user.id)
-    if not person or int(sid) != person["id"]:
+    if not person or not batch or batch["kind"] != kind or int(sid) != person["id"] or batch["staff_id"] != person["id"]:
         bot.answer_callback_query(c.id, "Чужую запись отменить нельзя.")
         return
-    execq("DELETE FROM unavail WHERE staff_id=? AND day BETWEEN ? AND ? AND kind=?", (sid, d0, d1, kind))
-    bot.answer_callback_query(c.id, "Отменено")
+    _BATCHES.pop(bid, None)
+    n = 0
+    for ds in batch["days"]:
+        n += max(execq("DELETE FROM unavail WHERE staff_id=? AND day=? AND kind=?", (person["id"], ds, kind)), 0)
+    bot.answer_callback_query(c.id, "Отменено: %d дн." % n)
     try:
-        bot.edit_message_text("↩️ Отметка отменена.", c.message.chat.id, c.message.message_id)
+        bot.edit_message_text("↩️ Отменено: %d дн. (только из этого сообщения)." % n, c.message.chat.id, c.message.message_id)
     except Exception:
         pass
 
@@ -418,11 +487,18 @@ def cmd_duty(m):
     if conflicts:
         bot.reply_to(m, "У <b>%s</b> на эти дни запреты: %s. Сначала уберите их — тапом в графике или /удалить_немогу." % (esc(person["name"]), ", ".join(conflicts)))
         return
+    added = []
     for d in dates:
-        execq("INSERT OR IGNORE INTO duties(staff_id, day) VALUES(?,?)", (person["id"], d.isoformat()))
-    bot.reply_to(m, "✅ %s: дежурство на %s (%d дн.)" % (esc(person["name"]),
-        min(dates).strftime("%d.%m.%Y") if len(dates) == 1 else "%s–%s" % (min(dates).strftime("%d.%m"), max(dates).strftime("%d.%m.%Y")),
-        len(dates)))
+        ds = d.isoformat()
+        if q("SELECT 1 FROM duties WHERE staff_id=? AND day=?", (person["id"], ds), one=True):
+            continue
+        execq("INSERT INTO duties(staff_id, day) VALUES(?,?)", (person["id"], ds))
+        added.append(d)
+    if not added:
+        bot.reply_to(m, "Эти дежурства уже назначены: <b>%s</b>." % esc(person["name"]))
+        return
+    day_str = _fmt_days(added) if len(added) <= 5 else "%s–%s" % (min(added).strftime("%d.%m"), max(added).strftime("%d.%m.%Y"))
+    bot.reply_to(m, "✅ <b>%s</b>: дежурство на %s (%d дн.)" % (esc(person["name"]), day_str, len(added)))
 
 @bot.message_handler(commands=["привязать"])
 def cmd_link_other(m):
