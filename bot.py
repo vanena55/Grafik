@@ -453,39 +453,6 @@ def schedule_json(year, month):
             "days": [date(year, month, d).isoformat() for d in range(1, __import__("calendar").monthrange(year, month)[1] + 1)],
             "staff": staff, "duties": duties, "unavail": unavail, "admins": admins}
 
-def _extract_init_data(headers, query_params, body):
-    """initData может прийти в заголовке, в адресе или в теле — принимаем все варианты."""
-    init = headers.get("X-Telegram-Init-Data") or ""
-    if not init:
-        auth = headers.get("Authorization", "")
-        if auth.startswith("tma "):
-            init = auth[4:]
-    if not init and query_params:
-        init = query_params.get("initData", [""])[0] or ""
-    if not init and isinstance(body, dict):
-        init = body.get("initData") or ""
-    return init
-
-def _resolve_user(headers, query_params, body):
-    """Возвращает (tg_id, имя). Сначала подпись Telegram, затем запасной ID из запроса."""
-    user = validate_init_data(_extract_init_data(headers, query_params, body))
-    if user:
-        nm = " ".join(x for x in (user.get("first_name"), user.get("last_name")) if x)
-        return user.get("id"), nm
-    raw_id = None
-    if query_params:
-        try: raw_id = int(query_params.get("id", [0])[0] or 0) or None
-        except (TypeError, ValueError): raw_id = None
-    if not raw_id and isinstance(body, dict):
-        try: raw_id = int(body.get("id") or 0) or None
-        except (TypeError, ValueError): raw_id = None
-    nm = None
-    if query_params:
-        nm = query_params.get("name", [None])[0]
-    if not nm and isinstance(body, dict):
-        nm = body.get("name")
-    return raw_id, nm
-
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):  # тихие логи
         pass
@@ -494,7 +461,6 @@ class Handler(BaseHTTPRequestHandler):
         data = body if isinstance(body, bytes) else body.encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype)
-        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -514,28 +480,44 @@ class Handler(BaseHTTPRequestHandler):
             year = int(args.get("year", [t.year])[0]); month = int(args.get("month", [t.month])[0])
             self._send(200, json.dumps(schedule_json(year, month), ensure_ascii=False))
         elif u.path == "/api/me":
-            tg_id, nm = _resolve_user(self.headers, parse_qs(u.query), None)
-            log.info("api/me: id=%s admin=%s", tg_id, is_admin(tg_id or 0))
+            args = parse_qs(u.query)
+            try:
+                tg_id = int(args.get("id", ["0"])[0])
+            except ValueError:
+                tg_id = 0
+            name = (args.get("name", [""])[0] or "")[:64]
+            # initData, если Telegram передал его в адресе — приоритет над прямым id
+            init = args.get("initData", [""])[0]
+            if init:
+                user = validate_init_data(init)
+                if user and user.get("id"):
+                    tg_id = user["id"]
+                    nm = " ".join(x for x in (user.get("first_name"), user.get("last_name")) if x)
+                    name = nm or name
+            admin = is_admin(tg_id) if tg_id else False
+            log.info("api/me: id=%s admin=%s", tg_id, admin)
             if not tg_id:
-                self._send(200, json.dumps({"ok": True, "profile": None}, ensure_ascii=False)); return
-            self._send(200, json.dumps({"ok": True, "id": tg_id, "name": nm,
-                                        "is_admin": is_admin(tg_id)}, ensure_ascii=False))
+                self._send(200, json.dumps({"ok": True, "profile": None}, ensure_ascii=False))
+            else:
+                self._send(200, json.dumps({"ok": True, "id": tg_id, "name": name,
+                                            "is_admin": admin}, ensure_ascii=False))
         else:
             self._send(404, "404 page not found", "text/plain; charset=utf-8")
 
     def do_POST(self):
         u = urlparse(self.path)
-        if u.path not in ("/api/duty", "/api/toggle", "/api/set", "/api/me"):
+        if u.path not in ("/api/duty", "/api/toggle", "/api/set"):
             self._send(404, "404", "text/plain; charset=utf-8"); return
         try:
             length = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(length) or b"{}")
         except Exception:
             self._send(400, json.dumps({"error": "bad json"}, ensure_ascii=False)); return
-        tg_id, _nm = _resolve_user(self.headers, parse_qs(u.query), body)
-        log.info("api/%s: id=%s admin=%s", u.path, tg_id, is_admin(tg_id or 0))
-        if not tg_id:
+        init = self.headers.get("X-Telegram-Init-Data") or body.get("initData") or ""
+        user = validate_init_data(init)
+        if not user:
             self._send(401, json.dumps({"error": "Не удалось подтвердить права (перезагрузите мини-апп)."}, ensure_ascii=False)); return
+        tg_id = user.get("id")
         if not is_admin(tg_id):
             self._send(403, json.dumps({"error": "Назначать дежурства может только админ."}, ensure_ascii=False)); return
         try:
