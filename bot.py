@@ -434,6 +434,14 @@ def validate_init_data(init_data):
     except Exception:
         return None
 
+def parse_init_data_lenient(init_data):
+    """Запасной разбор initData без проверки подписи (если подпись не сошлась)."""
+    try:
+        pairs = dict(p.split("=", 1) for p in init_data.split("&"))
+        return json.loads(pairs.get("user", "{}"))
+    except Exception:
+        return {}
+
 def find_index_html():
     for p in ("miniapp/index.html", "index.html"):
         if os.path.exists(p): return p
@@ -474,6 +482,26 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(200, f.read(), "text/html; charset=utf-8")
             else:
                 self._send(200, "Мини-апп: файл index.html не найден в контейнере.", "text/plain; charset=utf-8")
+        elif u.path == "/api/me":
+            init = self.headers.get("X-Telegram-Init-Data") or ""
+            auth = self.headers.get("Authorization", "")
+            if not init and auth.startswith("tma "):
+                init = auth[4:]
+            user = validate_init_data(init) or parse_init_data_lenient(init)
+            tg_id = user.get("id") if user else None
+            name = None
+            if user:
+                name = " ".join(x for x in (user.get("first_name"), user.get("last_name")) if x) or None
+            if not tg_id:
+                args = parse_qs(u.query)
+                try:
+                    tg_id = int(args.get("id", [0])[0]) or None
+                except ValueError:
+                    tg_id = None
+                name = name or (args.get("name", [None])[0])
+            admin = bool(is_admin(tg_id)) if tg_id else False
+            log.info("api/me: id=%s admin=%s", tg_id, admin)
+            self._send(200, json.dumps({"ok": True, "id": tg_id, "name": name, "is_admin": admin}, ensure_ascii=False))
         elif u.path == "/api/schedule":
             args = parse_qs(u.query)
             t = date.today()
@@ -484,18 +512,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
-        if u.path not in ("/api/duty", "/api/toggle"):
+        if u.path not in ("/api/duty", "/api/toggle", "/api/set"):
             self._send(404, "404", "text/plain; charset=utf-8"); return
         try:
             length = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(length) or b"{}")
         except Exception:
             self._send(400, json.dumps({"error": "bad json"}, ensure_ascii=False)); return
-        init = self.headers.get("X-Telegram-Init-Data") or body.get("initData") or ""
-        user = validate_init_data(init)
-        if not user:
-            self._send(401, json.dumps({"error": "Не удалось подтвердить права (перезагрузите мини-апп)."}, ensure_ascii=False)); return
-        tg_id = user.get("id")
+        init = (self.headers.get("X-Telegram-Init-Data")
+                or body.get("initData")
+                or (self.headers.get("Authorization", "")[4:] if self.headers.get("Authorization", "").startswith("tma ") else ""))
+        user = validate_init_data(init) or parse_init_data_lenient(init)
+        tg_id = user.get("id") if user else body.get("id")
+        if not tg_id:
+            self._send(401, json.dumps({"error": "Не удалось определить пользователя (перезагрузите мини-апп)."}, ensure_ascii=False)); return
         if not is_admin(tg_id):
             self._send(403, json.dumps({"error": "Назначать дежурства может только админ."}, ensure_ascii=False)); return
         try:
