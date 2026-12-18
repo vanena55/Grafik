@@ -189,6 +189,10 @@ def parse_dates(text, year_hint=None):
 # ---------------- бот ----------------
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML")
 
+MAIN_KB = types.ReplyKeyboardMarkup(resize_keyboard=True)
+MAIN_KB.add(types.KeyboardButton("📅 Открыть график"), types.KeyboardButton("📊 Сводка"))
+MAIN_KB.add(types.KeyboardButton("ℹ️ Помощь"))
+
 def cmd_args(m):
     parts = m.text.split(maxsplit=1)
     return parts[1].strip() if len(parts) > 1 else ""
@@ -203,28 +207,17 @@ def apply_bot_commands():
     try:
         bot.set_my_commands([
             types.BotCommand("start", "помощь и список команд"),
-            types.BotCommand("я", "привязать себя к графику"),
-            types.BotCommand("график", "открыть график"),
-            types.BotCommand("немогу", "не могу дежурить: даты"),
-            types.BotCommand("могу", "снять запрет: даты"),
-            types.BotCommand("отпуск", "отпуск с … по …"),
-            types.BotCommand("все", "сводка по отделу"),
+            types.BotCommand("schedule", "открыть график"),
+            types.BotCommand("unavail", "не могу дежурить: даты"),
+            types.BotCommand("available", "снять запрет: даты"),
+            types.BotCommand("vacation", "отпуск с … по …"),
+            types.BotCommand("all", "сводка по отделу"),
             types.BotCommand("id", "ваш Telegram ID"),
+            types.BotCommand("backup", "резервная копия базы"),
         ])
         log.info("commands: меню обновлено")
     except Exception as e:
         log.warning("commands: не удалось обновить меню: %s", e)
-
-
-def send_start_keyboard(chat_id):
-    """Нижняя клавиатура с быстрой кнопкой графика — висит постоянно."""
-    kb = types.ReplyKeyboardMarkup(resize_keyboard=True, is_persistent=True)
-    kb.add(types.KeyboardButton("📅 Открыть график"))
-    kb.add(types.KeyboardButton("📊 Сводка"), types.KeyboardButton("ℹ️ Помощь"))
-    try:
-        bot.send_message(chat_id, "Кнопки под полем ввода — быстрый доступ к графику:", reply_markup=kb)
-    except Exception as e:
-        log.warning("keyboard: не отправилась: %s", e)
 
 @bot.message_handler(commands=["start", "help"])
 def cmd_help(m):
@@ -245,14 +238,15 @@ def cmd_help(m):
         "<code>/привязать Фамилия</code> (reply на сообщение человека)\n"
         "<code>/удалить_сотрудника Имя</code>, <code>/удалить_немогу Имя даты</code>\n"
         "<code>/админ КОД</code> — стать админом\n"
-        "<code>/бэкап</code> — скачать резервную копию базы")
-    send_start_keyboard(m.chat.id)
+        "<code>/бэкап</code> — скачать резервную копию базы\n\n"
+        "<i>Команды можно вводить и по-русски (/график), и латиницей (/schedule) — меню показывает латинские, потому что Telegram не принимает кириллицу в меню команд.</i>",
+        reply_markup=MAIN_KB)
 
 @bot.message_handler(commands=["id"])
 def cmd_id(m):
     bot.reply_to(m, "Ваш Telegram ID: <code>%d</code>" % m.from_user.id)
 
-@bot.message_handler(commands=["админ"])
+@bot.message_handler(commands=["админ", "admin"])
 def cmd_admin(m):
     arg = cmd_args(m)
     if arg == ADMIN_CODE:
@@ -282,11 +276,11 @@ def cmd_link_me(m):
     execq("UPDATE staff SET tg_id=? WHERE id=?", (m.from_user.id, r["id"]))
     bot.reply_to(m, "✅ Теперь вы в графике как <b>%s</b>." % esc(r["name"]))
 
-@bot.message_handler(commands=["немогу", "не_могу"])
+@bot.message_handler(commands=["немогу", "не_могу", "unavail"])
 def cmd_nemogu(m):
     handle_unavail(m, "busy")
 
-@bot.message_handler(commands=["отпуск"])
+@bot.message_handler(commands=["отпуск", "vacation"])
 def cmd_otpusk(m):
     handle_unavail(m, "vac")
 
@@ -325,7 +319,7 @@ def cb_cancel(c):
     except Exception:
         pass
 
-@bot.message_handler(commands=["могу"])
+@bot.message_handler(commands=["могу", "available"])
 def cmd_mogu(m):
     person = staff_by_tg(m.from_user.id)
     if not person:
@@ -345,7 +339,7 @@ def cmd_mogu(m):
     else:
         bot.reply_to(m, "На эти дни запретов и не было. Назначить дежурство может админ — тапом в графике: /график")
 
-@bot.message_handler(commands=["график"])
+@bot.message_handler(commands=["график", "schedule"])
 def cmd_schedule(m):
     if WEBAPP_URL:
         sep = "&" if "?" in WEBAPP_URL else "?"
@@ -356,7 +350,7 @@ def cmd_schedule(m):
     else:
         bot.send_message(m.chat.id, "Мини-апп ещё не настроен: в переменные окружения Bothost добавьте WEBAPP_URL.")
 
-@bot.message_handler(commands=["бэкап"])
+@bot.message_handler(commands=["бэкап", "backup"])
 def cmd_backup(m):
     if not is_admin(m.from_user.id):
         bot.reply_to(m, "Только для админов."); return
@@ -366,7 +360,7 @@ def cmd_backup(m):
     except Exception as e:
         bot.reply_to(m, "Не удалось отправить копию: %s" % e)
 
-@bot.message_handler(commands=["все"])
+@bot.message_handler(commands=["все", "all"])
 def cmd_all(m):
     rows = q("""SELECT s.name,
                 (SELECT group_concat(substr(day,9,2), ', ') FROM duties d WHERE d.staff_id=s.id) AS duties,
@@ -382,7 +376,7 @@ def cmd_all(m):
     bot.send_message(m.chat.id, "\n".join(lines[:60]) if len(lines) > 1 else "Пока ничего не отмечено.")
 
 # ---------- админские ----------
-@bot.message_handler(commands=["дежурство"])
+@bot.message_handler(commands=["дежурство", "duty"])
 def cmd_duty(m):
     if not is_admin(m.from_user.id):
         bot.reply_to(m, "Только для админов."); return
@@ -410,7 +404,7 @@ def cmd_duty(m):
         min(dates).strftime("%d.%m.%Y") if len(dates) == 1 else "%s–%s" % (min(dates).strftime("%d.%m"), max(dates).strftime("%d.%m.%Y")),
         len(dates)))
 
-@bot.message_handler(commands=["привязать"])
+@bot.message_handler(commands=["привязать", "link"])
 def cmd_link_other(m):
     if not is_admin(m.from_user.id):
         bot.reply_to(m, "Только для админов."); return
@@ -436,7 +430,7 @@ def cmd_link_other(m):
         execq("UPDATE staff SET tg_id=? WHERE id=?", (target.id, r["id"]))
         bot.reply_to(m, "✅ Привязан: <b>%s</b> → %s" % (esc(r["name"]), esc(target.first_name or "")))
 
-@bot.message_handler(commands=["удалить_сотрудника"])
+@bot.message_handler(commands=["удалить_сотрудника", "del_staff"])
 def cmd_del_staff(m):
     if not is_admin(m.from_user.id):
         bot.reply_to(m, "Только для админов."); return
@@ -447,7 +441,7 @@ def cmd_del_staff(m):
     execq("DELETE FROM staff WHERE id=?", (rows[0]["id"],))
     bot.reply_to(m, "🗑 Строка «%s» удалена." % esc(rows[0]["name"]))
 
-@bot.message_handler(commands=["удалить_немогу"])
+@bot.message_handler(commands=["удалить_немогу", "del_unavail"])
 def cmd_del_unavail(m):
     if not is_admin(m.from_user.id):
         bot.reply_to(m, "Только для админов."); return
@@ -470,13 +464,14 @@ def cmd_del_unavail(m):
 
 @bot.message_handler(content_types=["text"])
 def cmd_text(m):
-    t = m.text.strip().lower()
-    if "открыть график" in t:
+    raw = m.text.strip()
+    if raw == "📅 Открыть график":
         cmd_schedule(m); return
-    if "сводка" in t:
+    if raw == "📊 Сводка":
         cmd_all(m); return
-    if "помощь" in t or t == "ℹ️ помощь":
+    if raw == "ℹ️ Помощь":
         cmd_help(m); return
+    t = m.text.strip().lower()
     if re.match(r"^(не ставить|не могу|немогу|не_могу)", t):
         handle_unavail(m, "busy")
     elif re.match(r"^могу\b", t):
