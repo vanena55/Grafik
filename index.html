@@ -24,10 +24,15 @@
   .tools { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px; }
   .hint { color: #666; font-size: 13px; }
   .refresh { border: 1px solid #d6dbe3; background: #fff; border-radius: 10px; padding: 8px 12px; font-size: 14px; }
+  .mailrow { display: none; gap: 8px; margin: 8px 0; }
+  .mailrow.show { display: flex; }
+  .mailbtn { flex: 1; border: 1px solid #d6dbe3; background: #fff; border-radius: 10px; padding: 10px; font-size: 14px; font-weight: 600; color: #2f80ed; cursor: pointer; }
+  .mailbtn.vac { color: #b7791f; }
+  .mailbtn:active { background: #f0f4fa; }
   .norm { margin: 6px 0; font-size: 14px; color: #333; }
   .wrap { overflow-x: auto; background: #fff; border-radius: 12px; padding: 4px; }
   table { border-collapse: collapse; font-size: 13px; }
-  th, td { border: 1px solid #e3e7ee; padding: 0; min-width: 26px; height: 34px; text-align: center; }
+  th, td { border: 1px solid #8b95a3; padding: 0; min-width: 26px; height: 34px; text-align: center; }
   th { background: #eef1f6; font-weight: 600; }
   th.off { background: #dbe2ee; color: #c92a2a; }
   th.name { min-width: 130px; text-align: left; padding: 4px 8px; }
@@ -73,6 +78,10 @@
   <div class="tools">
     <div class="hint" id="roleHint"></div>
     <button class="refresh" onclick="load()">⟳ Обновить</button>
+  </div>
+  <div class="mailrow" id="mailRow">
+    <button class="mailbtn" onclick="sendMail('duties')">✉ Дежурства на почту</button>
+    <button class="mailbtn vac" onclick="sendMail('vac')">✉ Отпуска на почту</button>
   </div>
   <div class="norm" id="normLine"></div>
   <div class="wrap">
@@ -153,6 +162,8 @@ function renderMe() {
   document.getElementById("roleHint").textContent = profile.admin
     ? "Вы админ — одинарный тап: дежурство, двойной: «не могу»"
     : (profile.name ? "Тапайте клетки своей строки — это «не могу»" : "Сначала привяжите себя: /я Фамилия");
+  const mr = document.getElementById("mailRow");
+  if (mr) mr.className = "mailrow" + (profile.admin ? " show" : "");
 }
 
 async function load() {
@@ -180,6 +191,21 @@ async function toggle(staffId, day, mode) {
     const j = await r.json();
     if (!r.ok) { toast(j.error || "Не получилось", true); return; }
     await load();
+  } catch(e) { toast("Сервер не ответил", true); }
+}
+
+// отправка графика на почту из приложения (только админ): два отдельных файла
+async function sendMail(kind) {
+  if (!profile || !profile.id) { toast("Откройте график кнопкой в боте", true); return; }
+  toast("Отправляю…");
+  try {
+    const r = await fetch("/api/send", {
+      method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ kind: kind, year: year, month: month, uid: profile.id, initData: (tg && tg.initData) || "" })
+    });
+    const j = await r.json();
+    if (!r.ok) { toast(j.error || "Не получилось", true); return; }
+    toast("✅ Отправлено на " + j.to);
   } catch(e) { toast("Сервер не ответил", true); }
 }
 

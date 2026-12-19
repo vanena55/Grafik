@@ -501,7 +501,7 @@ _TABLE_CSS = [
     "body{font-family:Arial,Helvetica,sans-serif;margin:10px}",
     ".sc{overflow-x:auto;border:1px solid #333}",
     "table{border-collapse:collapse;font-size:11px}",
-    "th,td{border:1px solid #999;min-width:26px;height:20px;text-align:center;padding:1px 2px}",
+    "th,td{border:1px solid #666;min-width:26px;height:20px;text-align:center;padding:1px 2px}",
     "th{font-weight:bold;background:#fff}",
     "th .dd{font-size:11px}",
     "th .mm{font-size:9px;color:#555}",
@@ -964,7 +964,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
-        if u.path not in ("/api/duty", "/api/toggle", "/api/me"):
+        if u.path not in ("/api/duty", "/api/toggle", "/api/me", "/api/send"):
             self._send(404, "404", "text/plain; charset=utf-8"); return
         try:
             length = int(self.headers.get("Content-Length", 0))
@@ -977,6 +977,50 @@ class Handler(BaseHTTPRequestHandler):
             log.info("api/me: id=%s admin=%s", uid, bool(uid) and is_admin(uid))
             self._send(200, json.dumps(self.profile_payload(uid), ensure_ascii=False))
             return
+
+        if u.path == "/api/send":
+            # отправка графика на почту прямо из мини-аппа (только админ)
+            tg_id = self.resolve_identity(body, u.query)
+            if not tg_id:
+                self._send(401, json.dumps({"error": "Не удалось определить, кто вы. Откройте график кнопкой в боте."}, ensure_ascii=False)); return
+            if not is_admin(tg_id):
+                self._send(403, json.dumps({"error": "Отправка графика на почту — только для админов."}, ensure_ascii=False)); return
+            to = get_setting("mail_to")
+            if not to:
+                self._send(409, json.dumps({"error": "Почта не настроена. Задайте адрес командой /почта адрес в чате с ботом."}, ensure_ascii=False)); return
+            if not (SMTP_USER and SMTP_PASS):
+                self._send(409, json.dumps({"error": "Почта не подключена на сервере: задайте SMTP_USER и SMTP_PASS в переменных окружения Bothost."}, ensure_ascii=False)); return
+            kind = str(body.get("kind") or "").strip()
+            t = date.today()
+            try:
+                year_ = int(body.get("year") or t.year)
+                month_ = int(body.get("month") or t.month)
+                assert 1 <= month_ <= 12 and 2000 <= year_ <= 2100
+            except Exception:
+                self._send(400, json.dumps({"error": "Неверный месяц."}, ensure_ascii=False)); return
+            try:
+                if kind == "duties":
+                    html_text, err = schedule_duties_html(year_, month_)
+                    fname = "График дежурств_%04d-%02d.html" % (year_, month_)
+                    what = "график дежурств"
+                elif kind == "vac":
+                    html_text, err = schedule_vacations_html(year_, month_)
+                    fname = "График отпусков_%04d-%02d.html" % (year_, month_)
+                    what = "график отпусков"
+                else:
+                    html_text = None; err = "Не понял, что отправлять: дежурства или отпуска."
+            except Exception as e:
+                html_text = None; err = "Не удалось сформировать таблицу: %s" % e
+            if err or not html_text:
+                self._send(400, json.dumps({"error": err or "Не удалось сформировать таблицу."}, ensure_ascii=False)); return
+            try:
+                send_mail(to, "%s ОАиР КМХЦ — %s %d" % (what.capitalize(), MONTH_NOM[month_ - 1], year_),
+                          "Во вложении %s за %s %d. Файл открывается в браузере.\n\nЭто письмо бота «График ОАиР КМХЦ»." % (what, MONTH_NOM[month_ - 1], year_),
+                          [(fname, html_text.encode("utf-8"), "text", "html")])
+            except Exception as e:
+                self._send(500, json.dumps({"error": "Не удалось отправить письмо: %s" % e}, ensure_ascii=False)); return
+            log.info("api/send: kind=%s за %02d-%02d на %s (админ %s)", kind, year_, month_, to, tg_id)
+            self._send(200, json.dumps({"ok": True, "to": to}, ensure_ascii=False)); return
 
         tg_id = self.resolve_identity(body, u.query)
         if not tg_id:
