@@ -23,6 +23,15 @@ ADMIN_CODE = "kmxc2027"
 PORT       = int(os.environ.get("PORT", "3000"))
 WEBAPP_URL = os.environ.get("WEBAPP_URL", "")
 
+# --- отправка графика на почту (команды /почта и /отправить) ---
+# SMTP_USER — это сам почтовый адрес, SMTP_PASS — «пароль приложения»
+# (для Яндекса: id.yandex.ru → Безопасность → Пароли приложений)
+SMTP_HOST = os.environ.get("SMTP_HOST", "smtp.yandex.ru")
+SMTP_PORT = int(os.environ.get("SMTP_PORT", "465"))
+SMTP_USER = os.environ.get("SMTP_USER", "")
+SMTP_PASS = os.environ.get("SMTP_PASS", "")
+MAIL_FROM = os.environ.get("MAIL_FROM", "") or SMTP_USER
+
 SEED_STAFF = [
     "Карапетян К.А.", "Баютина О.А.", "Билялов М.Ф.", "Гусаков А.Н.",
     "Евсеев А.В.", "Захарова Т.Д.", "Змысля Н.А.", "Зуев Д.В.",
@@ -97,6 +106,14 @@ def init_db():
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 staff_id INTEGER, day TEXT, kind TEXT, created_at TEXT)""")
     execq("""CREATE TABLE IF NOT EXISTS admins(tg_id INTEGER UNIQUE, created_at TEXT)""")
+    execq("""CREATE TABLE IF NOT EXISTS settings(key TEXT UNIQUE, value TEXT)""")
+
+def get_setting(key):
+    r = q("SELECT value FROM settings WHERE key=?", (key,), one=True)
+    return r["value"] if r else None
+
+def set_setting(key, value):
+    execq("INSERT OR REPLACE INTO settings(key, value) VALUES(?,?)", (key, value))
 
 def find_staff(name_part):
     # поиск фамилии без учёта регистра — корректно для кириллицы
@@ -262,6 +279,8 @@ def apply_bot_commands():
             types.BotCommand("all",       "сводка по всем"),
             types.BotCommand("id",        "ваш Telegram ID"),
             types.BotCommand("backup",    "резервная копия базы"),
+            types.BotCommand("mail",      "адрес для графика на почту (админ)"),
+            types.BotCommand("send",      "отправить график Excel на почту (админ)"),
         ])
         log.info("commands: меню обновлено")
     except Exception as e:
@@ -286,7 +305,10 @@ def cmd_help(m):
         "<code>/привязать Фамилия</code> (reply на сообщение человека)\n"
         "<code>/удалить_сотрудника Имя</code>, <code>/удалить_немогу Имя даты</code>\n"
         "<code>/админ КОД</code> — стать админом\n"
-        "<code>/бэкап</code> — скачать резервную копию базы",
+        "<code>/бэкап</code> — скачать резервную копию базы\n"
+        "<code>/почта адрес</code> — куда присылать график\n"
+        "<code>/отправить [месяц год]</code> — таблица графика на почту\n"
+        "",
         reply_markup=main_keyboard())
 
 @bot.message_handler(commands=["id"])
@@ -448,6 +470,259 @@ def cmd_backup(m):
             bot.send_document(m.chat.id, f, caption="Резервная копия базы %s" % today_iso())
     except Exception as e:
         bot.reply_to(m, "Не удалось отправить копию: %s" % e)
+
+# ---------- отправка графика на почту ----------
+MAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+MONTH_NOM = ["январь", "февраль", "март", "апрель", "май", "июнь",
+             "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"]
+
+def _load_calendar():
+    # производственный календарь читаем из мини-аппа (index.html) — единый источник
+    try:
+        p = find_index_html()
+        if not p:
+            return {}, set()
+        src = open(p, encoding="utf-8").read()
+        hol = {}
+        mm = re.search(r"const HOLIDAYS = \{(.*?)\};", src, re.S)
+        if mm:
+            for yy, body in re.findall(r"(\d{4}): \[([^\]]*)\]", mm.group(1)):
+                hol[int(yy)] = set(re.findall(r"\d{4}-\d{2}-\d{2}", body))
+        mm = re.search(r"const WORK_SAT = \{(.*?)\};", src, re.S)
+        work_sat = set(re.findall(r"\d{4}-\d{2}-\d{2}", mm.group(1))) if mm else set()
+        return hol, work_sat
+    except Exception:
+        return {}, set()
+
+_TABLE_CSS = [
+    "<!doctype html><html><head><meta charset='utf-8'>",
+    "<meta name='viewport' content='width=device-width, initial-scale=1'>",
+    "<style>",
+    "body{font-family:Arial,Helvetica,sans-serif;margin:10px}",
+    ".sc{overflow-x:auto;border:1px solid #333}",
+    "table{border-collapse:collapse;font-size:11px}",
+    "th,td{border:1px solid #999;min-width:26px;height:20px;text-align:center;padding:1px 2px}",
+    "th{font-weight:bold;background:#fff}",
+    "th .dd{font-size:11px}",
+    "th .mm{font-size:9px;color:#555}",
+    "th.off,.off{background:#d9d9d9}",
+    "th.off .dd{color:#777}",
+    ".name{min-width:120px;text-align:left;white-space:nowrap;font-weight:bold;background:#f5f5f5}",
+    ".duty{background:#b7e1a1;font-weight:bold}",
+    ".vac{background:#ffe9a8;font-weight:bold}",
+    ".sum{font-weight:bold;background:#f5f5f5;min-width:34px}",
+    ".cnt{background:#eef3fb;color:#345;font-size:10px}",
+    "h1{font-size:16px;margin:6px 0}",
+    ".legend{font-size:12px;color:#444;margin:4px 0 10px}",
+    "h2{font-size:14px}",
+]
+
+def _sched_common(year, month):
+    # общая база для обеих таблиц; календарь — единый источник из index.html
+    import calendar as _cal
+    hol, work_sat = _load_calendar()
+    ndays = _cal.monthrange(year, month)[1]
+    def off(ds):
+        d = date.fromisoformat(ds)
+        if ds in work_sat:
+            return False
+        return d.weekday() >= 5 or ds in hol.get(d.year, set())
+    workdays = sum(0 if off("%04d-%02d-%02d" % (year, month, d)) else 1 for d in range(1, ndays + 1))
+    norm = ("%.1f" % round(workdays * 7.8, 1)).replace(".", ",")
+    staff = [dict(r) for r in q("SELECT id, name FROM staff ORDER BY id")]
+    duty, unav = {}, {}
+    for r in q("SELECT staff_id, day FROM duties"):
+        duty.setdefault(r["staff_id"], set()).add(r["day"])
+    for r in q("SELECT staff_id, day, kind FROM unavail"):
+        unav.setdefault(r["staff_id"], {}).setdefault(r["kind"], set()).add(r["day"])
+    return ndays, off, norm, staff, duty, unav
+
+def _vac_ranges(staff, unav, year, month):
+    out = []
+    for s in staff:
+        days = sorted(int(x[8:10]) for x in unav.get(s["id"], {}).get("vac", ())
+                      if x[:7] == "%04d-%02d" % (year, month))
+        i = 0
+        while i < len(days):
+            j = i
+            while j + 1 < len(days) and days[j + 1] == days[j] + 1:
+                j += 1
+            if j == i:
+                out.append("<li>%s — %s</li>" % (esc(s["name"]), "%02d.%02d" % (days[i], month)))
+            else:
+                out.append("<li>%s — с %s по %s (%d дн.)</li>"
+                           % (esc(s["name"]), "%02d.%02d" % (days[i], month), "%02d.%02d" % (days[j], month), j - i + 1))
+            i = j + 1
+    return out
+
+def _day_header(year, ndays, month, off):
+    head = []
+    for d in range(1, ndays + 1):
+        ds = "%04d-%02d-%02d" % (year, month, d)
+        head.append('<th class="%s"><div class="dd">%d</div><div class="mm">%d</div></th>'
+                    % ("off" if off(ds) else "", d, month))
+    return head
+
+def schedule_duties_html(year, month):
+    # график дежурств: как бумажная таблица; отметки «не могу» НЕ наносятся
+    ndays, off, norm, staff, duty, unav = _sched_common(year, month)
+    def cell(sid, ds):
+        if ds in duty.get(sid, ()):
+            return '<td class="duty">%s</td>' % ("24,0" if off(ds) else "16,0")
+        if ds in unav.get(sid, {}).get("vac", ()):
+            return '<td class="vac">о</td>'
+        return '<td class="off"></td>' if off(ds) else "<td></td>"
+    head = _day_header(year, ndays, month, off)
+    rows, total_cnt = [], {}
+    for s in staff:
+        hours = 0
+        cells = []
+        for d in range(1, ndays + 1):
+            ds = "%04d-%02d-%02d" % (year, month, d)
+            cells.append(cell(s["id"], ds))
+            if ds in duty.get(s["id"], ()):
+                hours += 24 if off(ds) else 16
+                total_cnt[d] = total_cnt.get(d, 0) + 1
+        rows.append('<tr><td class="name">%s</td>%s<td class="sum">%d</td></tr>'
+                    % (esc(s["name"]), "".join(cells), hours))
+    summary = "".join('<td class="cnt">%d</td>' % total_cnt.get(d, 0) for d in range(1, ndays + 1))
+    vac_rows = _vac_ranges(staff, unav, year, month)
+    title = "Дежурства медперсонала ОАиР КМХЦ на %s %d (норма %s ч)" % (MONTH_NOM[month - 1].upper(), year, norm)
+    html = list(_TABLE_CSS)
+    html += [
+        "<title>%s</title>" % esc(title),
+        "</style></head><body>",
+        "<h1>%s</h1>" % esc(title),
+        "<div class='legend'>Обозначения: 24,0/16,0 — дежурство (часы); о — отпуск; серым выделены выходные и праздники. Отметки «не могу» на этот график не наносятся — их видно в мини-аппе. Нижняя строка — сколько человек дежурят в этот день. Таблицу можно листать вбок.</div>",
+        "<div class='sc'><table><tr><th class='name'>ФИО</th>%s<th>Часы</th></tr>" % "".join(head),
+        "".join(rows),
+        '<tr><td class="name cnt" style="font-weight:normal">Дежурят, чел.</td>%s<td class="sum cnt"> </td></tr>' % summary,
+        "</table></div>",
+    ]
+    if vac_rows:
+        html += ["<h2>Отпуска в этом месяце</h2><ul>%s</ul>" % "".join(vac_rows)]
+    html += ["</body></html>"]
+    return "\n".join(html), None
+
+def schedule_vacations_html(year, month):
+    # график отпусков: только клетки отпусков + список диапазонами
+    ndays, off, norm, staff, duty, unav = _sched_common(year, month)
+    def cell(sid, ds):
+        if ds in unav.get(sid, {}).get("vac", ()):
+            return '<td class="vac">о</td>'
+        return '<td class="off"></td>' if off(ds) else "<td></td>"
+    head = _day_header(year, ndays, month, off)
+    rows = []
+    for s in staff:
+        vac_days = unav.get(s["id"], {}).get("vac", set())
+        n = sum(1 for d in range(1, ndays + 1)
+                if "%04d-%02d-%02d" % (year, month, d) in vac_days)
+        cells = [cell(s["id"], "%04d-%02d-%02d" % (year, month, d)) for d in range(1, ndays + 1)]
+        rows.append('<tr><td class="name">%s</td>%s<td class="sum">%d</td></tr>'
+                    % (esc(s["name"]), "".join(cells), n))
+    vac_rows = _vac_ranges(staff, unav, year, month)
+    title = "График отпусков ОАиР КМХЦ на %s %d" % (MONTH_NOM[month - 1].upper(), year)
+    html = list(_TABLE_CSS)
+    html += [
+        "<title>%s</title>" % esc(title),
+        "</style></head><body>",
+        "<h1>%s</h1>" % esc(title),
+        "<div class='legend'>о — отпуск; серым выделены выходные и праздники. В правом столбце — дней отпуска в этом месяце. Таблицу можно листать вбок.</div>",
+        "<div class='sc'><table><tr><th class='name'>ФИО</th>%s<th>Дней</th></tr>" % "".join(head),
+        "".join(rows),
+        "</table></div>",
+    ]
+    if vac_rows:
+        html += ["<h2>Список отпусков</h2><ul>%s</ul>" % "".join(vac_rows)]
+    else:
+        html += ["<h2>Отпусков в этом месяце нет</h2>"]
+    html += ["</body></html>"]
+    return "\n".join(html), None
+
+def send_mail(to, subject, text, attachments):
+    # attachments: список кортежей (имя файла, байты, maintype, subtype)
+    import smtplib
+    from email.message import EmailMessage
+    msg = EmailMessage()
+    msg["From"] = MAIL_FROM
+    msg["To"] = to
+    msg["Subject"] = subject
+    msg.set_content(text)
+    for fname, data, maintype, subtype in attachments:
+        msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=fname)
+    with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=30) as s:
+        s.login(SMTP_USER, SMTP_PASS)
+        s.send_message(msg)
+
+@bot.message_handler(commands=["почта", "mail"])
+def cmd_mail(m):
+    if not is_admin(m.from_user.id):
+        bot.reply_to(m, "Только для админов."); return
+    arg = cmd_args(m).strip()
+    if not arg:
+        cur = get_setting("mail_to")
+        bot.reply_to(m, ("График присылаю на: %s\nЗаменить: <code>/почта новый@адрес</code>" % cur) if cur
+                     else "Адрес ещё не задан. Пример: <code>/почта ivanov@mail.ru</code>")
+        return
+    if not MAIL_RE.match(arg):
+        bot.reply_to(m, "Не похоже на адрес. Пример: <code>/почта ivanov@mail.ru</code>")
+        return
+    set_setting("mail_to", arg)
+    bot.reply_to(m, "✅ Сохранено. График будет приходить на: %s" % arg)
+
+@bot.message_handler(commands=["отправить", "send"])
+def cmd_send(m):
+    if not is_admin(m.from_user.id):
+        bot.reply_to(m, "Только для админов."); return
+    to = get_setting("mail_to")
+    if not to:
+        bot.reply_to(m, "Сначала задайте адрес: <code>/почта имя@домен.ru</code>")
+        return
+    if not (SMTP_USER and SMTP_PASS):
+        bot.reply_to(m, "Почта не подключена. Добавьте в переменные окружения Bothost:\n"
+                        "<code>SMTP_USER</code> — почтовый ящик (например, <code>grafik@yandex.ru</code>)\n"
+                        "<code>SMTP_PASS</code> — пароль приложения (не обычный пароль!)")
+        return
+    arg = cmd_args(m).lower().strip()
+    year_, month_ = date.today().year, date.today().month
+    if arg:
+        mm = re.search(r"\b(20\d{2})\b", arg)
+        if mm:
+            year_ = int(mm.group(1))
+        month_word = None
+        for w in re.split(r"[\s,.]+", arg):
+            if w in MONTHS:
+                month_word = MONTHS[w]; break
+        if month_word:
+            month_ = month_word
+        else:
+            for w in re.split(r"[\s,.]+", arg):
+                if w.isdigit() and 1 <= int(w) <= 12:
+                    month_ = int(w); break
+    try:
+        d_html, err1 = schedule_duties_html(year_, month_)
+        v_html, err2 = schedule_vacations_html(year_, month_)
+    except Exception as e:
+        d_html = v_html = None
+        err1 = "Не удалось сформировать таблицы: %s" % e
+        err2 = None
+    err = err1 or err2
+    if err:
+        bot.reply_to(m, err); return
+    mn = MONTH_NOM[month_ - 1]
+    try:
+        send_mail(to, "График дежурств и отпусков ОАиР КМХЦ — %s %d" % (mn, year_),
+                  "В письме два вложения:\n"
+                  "1. График дежурств за %s %d — сетка по дням и часы каждого.\n"
+                  "2. График отпусков за %s %d.\n\n"
+                  "Файлы открываются в браузере, таблицы можно листать вбок.\n\n"
+                  "Это письмо бота «График ОАиР КМХЦ»." % (mn, year_, mn, year_),
+                  [("График дежурств_%04d-%02d.html" % (year_, month_), d_html.encode("utf-8"), "text", "html"),
+                   ("График отпусков_%04d-%02d.html" % (year_, month_), v_html.encode("utf-8"), "text", "html")])
+    except Exception as e:
+        bot.reply_to(m, "Не удалось отправить письмо: %s" % e)
+        return
+    bot.reply_to(m, "✅ Отправил на %s два файла: график дежурств и график отпусков за %s %d." % (to, mn, year_))
 
 @bot.message_handler(commands=["все", "all"])
 def cmd_all(m):
