@@ -107,6 +107,9 @@ def init_db():
                 staff_id INTEGER, day TEXT, kind TEXT, created_at TEXT)""")
     execq("""CREATE TABLE IF NOT EXISTS admins(tg_id INTEGER UNIQUE, created_at TEXT)""")
     execq("""CREATE TABLE IF NOT EXISTS settings(key TEXT UNIQUE, value TEXT)""")
+    execq("""CREATE TABLE IF NOT EXISTS audit(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT, actor TEXT, action TEXT, target TEXT, details TEXT)""")
 
 def get_setting(key):
     r = q("SELECT value FROM settings WHERE key=?", (key,), one=True)
@@ -138,6 +141,29 @@ def esc(t):
 
 def today_iso():
     return date.today().isoformat()
+
+# ---------------- журнал изменений ----------------
+AUDIT_LABELS = {
+    "duty_set": "➕ дежурство",
+    "duty_del": "➖ дежурство снято",
+    "busy_add": "➕ не может",
+    "busy_del": "➖ «не может» снято",
+    "vac_add": "➕ отпуск",
+    "vac_del": "➖ отпуск снят",
+    "unavail_del": "🗑 убраны записи",
+    "staff_del": "🗑 сотрудник удалён",
+}
+
+def log_audit(actor_tg_id, action, target, details=""):
+    # пишем тихо: журнал не должен ломать основной поток
+    try:
+        srow = staff_by_tg(actor_tg_id) if actor_tg_id else None
+        actor = srow["name"] if srow else "ID %s" % (actor_tg_id or "?")
+        ts = "%s %s" % (today_iso(), time.strftime("%H:%M"))
+        execq("INSERT INTO audit(ts, actor, action, target, details) VALUES(?,?,?,?,?)",
+              (ts, actor, action, target or "", details or ""))
+    except Exception:
+        pass
 
 # ---------------- парсер дат ----------------
 MONTHS = {
@@ -306,6 +332,7 @@ def cmd_help(m):
         "<code>/удалить_сотрудника Имя</code>, <code>/удалить_немогу Имя даты</code>\n"
         "<code>/админ КОД</code> — стать админом\n"
         "<code>/бэкап</code> — скачать резервную копию базы\n"
+        "<code>/журнал [N]</code> — кто и когда менял график\n"
         "<code>/почта адрес</code> — куда присылать график\n"
         "<code>/отправить [месяц год]</code> — таблица графика на почту\n"
         "",
@@ -393,6 +420,7 @@ def handle_unavail(m, kind):
         parts.append("Не трогаю (занято): %s." % ", ".join("%s — %s" % (d.strftime("%d.%m"), lbl) for d, lbl in conflicts))
     bid = uuid.uuid4().hex[:12]
     _BATCHES[bid] = {"kind": kind, "staff_id": person["id"], "days": [d.isoformat() for d in inserted], "ts": time.time()}
+    log_audit(m.from_user.id, "busy_add" if kind == "busy" else "vac_add", person["name"], ", ".join(d.isoformat() for d in inserted))
     bot.reply_to(m, " ".join(parts), reply_markup=confirm_keyboard("cancel:%s:%d:%s" % (kind, person["id"], bid)))
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("cancel:"))
@@ -413,6 +441,7 @@ def cb_cancel(c):
     n = 0
     for ds in batch["days"]:
         n += max(execq("DELETE FROM unavail WHERE staff_id=? AND day=? AND kind=?", (person["id"], ds, kind)), 0)
+    log_audit(c.from_user.id, "busy_del" if kind == "busy" else "vac_del", person["name"], "отмена по кнопке: " + ", ".join(batch["days"]))
     bot.answer_callback_query(c.id, "Отменено: %d дн." % n)
     try:
         bot.edit_message_text("↩️ Отменено: %d дн. (только из этого сообщения)." % n, c.message.chat.id, c.message.message_id)
@@ -435,6 +464,7 @@ def cmd_mogu(m):
         if cur:
             execq("DELETE FROM unavail WHERE id=?", (cur["id"],)); removed += 1
     if removed:
+        log_audit(m.from_user.id, "busy_del", person["name"], ", ".join(d.isoformat() for d in dates))
         bot.reply_to(m, "✅ %s: снято «не могу» на %s (%d дн.)" % (esc(person["name"]), ", ".join(d.strftime("%d.%m.%Y") for d in dates), removed))
     else:
         bot.reply_to(m, "На эти дни запретов и не было. Назначить дежурство может админ — тапом в графике: /график")
@@ -470,6 +500,25 @@ def cmd_backup(m):
             bot.send_document(m.chat.id, f, caption="Резервная копия базы %s" % today_iso())
     except Exception as e:
         bot.reply_to(m, "Не удалось отправить копию: %s" % e)
+
+@bot.message_handler(commands=["журнал", "log"])
+def cmd_journal(m):
+    if not is_admin(m.from_user.id):
+        bot.reply_to(m, "Журнал изменений — только для админов."); return
+    try:
+        n = int(cmd_args(m) or 20)
+    except Exception:
+        n = 20
+    n = max(1, min(n, 100))
+    rows = q("SELECT ts, actor, action, target, details FROM audit ORDER BY id DESC LIMIT ?", (n,))
+    if not rows:
+        bot.reply_to(m, "Журнал пуст — изменений пока не было."); return
+    lines = []
+    for r in rows:
+        lines.append("%s — %s: %s → %s%s" % (r["ts"], r["actor"],
+                                              AUDIT_LABELS.get(r["action"], r["action"]),
+                                              r["target"], (": " + r["details"]) if r["details"] else ""))
+    bot.reply_to(m, "🕘 Журнал изменений (последние %d):\n\n%s" % (len(rows), "\n".join(lines)))
 
 # ---------- отправка графика на почту ----------
 MAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -515,6 +564,15 @@ _TABLE_CSS = [
     "h1{font-size:16px;margin:6px 0}",
     ".legend{font-size:12px;color:#444;margin:4px 0 10px}",
     "h2{font-size:14px}",
+    "button.noprint{margin:2px 0 8px;padding:6px 14px;font-size:13px;border:1px solid #666;border-radius:8px;background:#fff;cursor:pointer}",
+    "@media print{",
+    "@page{size:A4 landscape;margin:8mm}",
+    "body{margin:0}",
+    ".noprint{display:none}",
+    ".sc{overflow:visible;border:1px solid #666}",
+    "table{font-size:8pt}",
+    "th,td{min-width:20px;height:16px;padding:0 1px}",
+    "}",
 ]
 
 def _sched_common(year, month):
@@ -594,6 +652,7 @@ def schedule_duties_html(year, month):
         "</style></head><body>",
         "<h1>%s</h1>" % esc(title),
         "<div class='legend'>Обозначения: 24,0/16,0 — дежурство (часы); о — отпуск; серым выделены выходные и праздники. Отметки «не могу» на этот график не наносятся — их видно в мини-аппе. Нижняя строка — сколько человек дежурят в этот день. Таблицу можно листать вбок.</div>",
+        "<button class='noprint' onclick='window.print()'>🖨 Печать</button>",
         "<div class='sc'><table><tr><th class='name'>ФИО</th>%s<th>Часы</th></tr>" % "".join(head),
         "".join(rows),
         '<tr><td class="name cnt" style="font-weight:normal">Дежурят, чел.</td>%s<td class="sum cnt"> </td></tr>' % summary,
@@ -628,6 +687,7 @@ def schedule_vacations_html(year, month):
         "</style></head><body>",
         "<h1>%s</h1>" % esc(title),
         "<div class='legend'>о — отпуск; серым выделены выходные и праздники. В правом столбце — дней отпуска в этом месяце. Таблицу можно листать вбок.</div>",
+        "<button class='noprint' onclick='window.print()'>🖨 Печать</button>",
         "<div class='sc'><table><tr><th class='name'>ФИО</th>%s<th>Дней</th></tr>" % "".join(head),
         "".join(rows),
         "</table></div>",
@@ -773,6 +833,7 @@ def cmd_duty(m):
         bot.reply_to(m, "Эти дежурства уже назначены: <b>%s</b>." % esc(person["name"]))
         return
     day_str = _fmt_days(added) if len(added) <= 5 else "%s–%s" % (min(added).strftime("%d.%m"), max(added).strftime("%d.%m.%Y"))
+    log_audit(m.from_user.id, "duty_set", person["name"], ", ".join(d.isoformat() for d in added))
     bot.reply_to(m, "✅ <b>%s</b>: дежурство на %s (%d дн.)" % (esc(person["name"]), day_str, len(added)))
 
 @bot.message_handler(commands=["привязать"])
@@ -810,6 +871,7 @@ def cmd_del_staff(m):
     if len(rows) != 1:
         bot.reply_to(m, "Укажите одну фамилию: <code>/удалить_сотрудника Валерий Обухов</code>"); return
     execq("DELETE FROM staff WHERE id=?", (rows[0]["id"],))
+    log_audit(m.from_user.id, "staff_del", rows[0]["name"], "")
     bot.reply_to(m, "🗑 Строка «%s» удалена." % esc(rows[0]["name"]))
 
 @bot.message_handler(commands=["удалить_немогу"])
@@ -831,6 +893,8 @@ def cmd_del_unavail(m):
         cur = q("SELECT id FROM unavail WHERE staff_id=? AND day=?", (rows[0]["id"], d.isoformat()), one=True)
         if cur:
             execq("DELETE FROM unavail WHERE id=?", (cur["id"],)); removed += 1
+    if removed:
+        log_audit(m.from_user.id, "unavail_del", rows[0]["name"], "убрано записей: %d" % removed)
     bot.reply_to(m, "🗑 У «%s» убрано записей: %d." % (esc(rows[0]["name"]), removed))
 
 @bot.message_handler(content_types=["text"])
@@ -1033,6 +1097,9 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self._send(400, json.dumps({"error": "Неверные данные."}, ensure_ascii=False)); return
 
+        target_row = q("SELECT name FROM staff WHERE id=?", (staff_id,), one=True)
+        target_name = target_row["name"] if target_row else "ID %d" % staff_id
+
         me = staff_by_tg(tg_id)
         own = bool(me) and me["id"] == staff_id
         if not admin and not own:
@@ -1047,14 +1114,17 @@ class Handler(BaseHTTPRequestHandler):
                 if u_row["kind"] == "vac":
                     self._send(409, json.dumps({"error": "Это отпуск — снимите его одинарным тапом."}, ensure_ascii=False)); return
                 execq("DELETE FROM unavail WHERE staff_id=? AND day=? AND kind='busy'", (staff_id, day))
+                log_audit(tg_id, "busy_del", target_name, day)
                 self._send(200, json.dumps({"ok": True, "duty": False, "unavail": False}, ensure_ascii=False)); return
             execq("INSERT INTO unavail(staff_id, day, kind, created_at) VALUES(?,?,?,?)", (staff_id, day, "busy", today_iso()))
+            log_audit(tg_id, "busy_add", target_name, day)
             self._send(200, json.dumps({"ok": True, "duty": False, "unavail": True}, ensure_ascii=False)); return
 
         if q("SELECT 1 FROM duties WHERE staff_id=? AND day=?", (staff_id, day), one=True):
             if not admin:
                 self._send(403, json.dumps({"error": "Здесь дежурство — его назначил админ."}, ensure_ascii=False)); return
             execq("DELETE FROM duties WHERE staff_id=? AND day=?", (staff_id, day))
+            log_audit(tg_id, "duty_del", target_name, day)
             self._send(200, json.dumps({"ok": True, "duty": False, "unavail": False}, ensure_ascii=False)); return
 
         u_row = q("SELECT kind FROM unavail WHERE staff_id=? AND day=?", (staff_id, day), one=True)
@@ -1062,14 +1132,17 @@ class Handler(BaseHTTPRequestHandler):
             if u_row["kind"] == "vac" and not admin:
                 self._send(409, json.dumps({"error": "Это отпуск — запись убирает админ (напишите админу в чат)."}, ensure_ascii=False)); return
             execq("DELETE FROM unavail WHERE staff_id=? AND day=? AND kind=?", (staff_id, day, u_row["kind"]))
+            log_audit(tg_id, "vac_del" if u_row["kind"] == "vac" else "busy_del", target_name, day)
             self._send(200, json.dumps({"ok": True, "duty": False, "unavail": False}, ensure_ascii=False)); return
 
         if admin:
             execq("INSERT OR IGNORE INTO duties(staff_id, day) VALUES(?,?)", (staff_id, day))
+            log_audit(tg_id, "duty_set", target_name, day)
             self._send(200, json.dumps({"ok": True, "duty": True, "unavail": False}, ensure_ascii=False))
         else:
             execq("INSERT INTO unavail(staff_id, day, kind, created_at) VALUES(?,?,?,?)",
                   (staff_id, day, "busy", today_iso()))
+            log_audit(tg_id, "busy_add", target_name, day)
             self._send(200, json.dumps({"ok": True, "duty": False, "unavail": True}, ensure_ascii=False))
 
 def start_web():
