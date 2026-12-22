@@ -29,7 +29,8 @@
   .mailbtn { flex: 1; border: 1px solid #d6dbe3; background: #fff; border-radius: 10px; padding: 10px; font-size: 14px; font-weight: 600; color: #2f80ed; cursor: pointer; }
   .mailbtn.vac { color: #b7791f; }
   .mailbtn:active { background: #f0f4fa; }
-  .freeze { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; cursor: pointer; user-select: none; }
+  .freeze { display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 600; cursor: pointer; user-select: none; -webkit-user-select: none; flex: 1; background: #fff; border: 1px solid #d6dbe3; border-radius: 10px; padding: 10px; color: #b3261e; }
+  .freeze:active { background: #f0f4fa; }
   .freeze input { display: none; }
   .freeze .sl { width: 42px; height: 24px; border-radius: 12px; background: #c7cdd6; position: relative; transition: background .15s; flex: 0 0 auto; }
   .freeze .sl::after { content: ""; position: absolute; left: 2px; top: 2px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: left .15s; }
@@ -95,11 +96,11 @@
     <button class="mailbtn" style="color:#b3261e" onclick="clearMonth()">🧹 Очистить дежурства месяца</button>
   </div>
   <div class="mailrow" id="freezeRow">
-    <div class="freeze">
+    <label class="freeze" for="freezeChk">
       <input type="checkbox" id="freezeChk" onchange="onFreezeToggle(this)">
       <i class="sl"></i>
       <span id="freezeLbl">Заморозка графика</span>
-    </div>
+    </label>
   </div>
   <div class="frozenbar" id="frozenBar">🔒 График заморожен администратором — изменения недоступны</div>
   <div class="norm" id="normLine"></div>
@@ -266,8 +267,8 @@ async function onFreezeToggle(el) {
     ? "Заморозить график?\nСотрудники не смогут вносить изменения до разморозки."
     : "Разморозить график?\nСотрудники снова смогут вносить изменения.";
   const ok = (tg && tg.showConfirm)
-    ? await new Promise(res => tg.showConfirm(ask, res))
-    : window.confirm(ask);
+    ? await new Promise(res => { try { tg.showConfirm(ask, res); } catch(e) { res(true); } })
+    : (typeof window.confirm === "function" ? window.confirm(ask) : true);
   if (!ok) { el.checked = !want; return; }
   try {
     const r = await fetch("/api/freeze", {
