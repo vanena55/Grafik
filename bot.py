@@ -93,7 +93,72 @@ def q(sql, args=(), one=False):
 def execq(sql, args=()):
     con = sqlite3.connect(DB_NAME)
     cur = con.execute(sql, args); con.commit(); con.close()
+    try:
+        if not sql.strip().upper().startswith(("SELECT", "PRAGMA", "CREATE")):
+            backup_soon()
+    except Exception:
+        pass
     return cur.rowcount
+
+# ---------------- автокопии базы ----------------
+# После каждого изменения (с паузой 30 с, чтобы не копировать на каждый тап)
+# база сохраняется в data/backups:
+#   schedule_latest.db      — последняя версия (перезаписывается)
+#   schedule_ГГГГ-ММ-ДД.db  — срез на день (перезаписывается в течение дня)
+# Хранятся последние 14 дней. Отправить копию в чат — /бэкап или /бэкап 2026-12-20.
+
+def backup_dir():
+    base = os.path.dirname(os.path.abspath(DB_NAME))
+    d = os.path.join(base, "backups")
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception:
+        d = os.path.join(os.getcwd(), "backups")
+        os.makedirs(d, exist_ok=True)
+    return d
+
+def backup_now():
+    try:
+        d = backup_dir()
+        src = DB_NAME if os.path.isabs(DB_NAME) else os.path.abspath(DB_NAME)
+        tmp = os.path.join(d, ".tmp_backup.db")
+        shutil.copyfile(src, tmp)
+        shutil.copyfile(tmp, os.path.join(d, "schedule_latest.db"))
+        shutil.copyfile(tmp, os.path.join(d, "schedule_%s.db" % today_iso()))
+        try: os.remove(tmp)
+        except Exception: pass
+        keep = {(date.today() - timedelta(days=i)).isoformat() for i in range(14)}
+        for fn in os.listdir(d):
+            mm = re.match(r"schedule_(\d{4}-\d{2}-\d{2})\.db$", fn)
+            if mm and mm.group(1) not in keep:
+                try: os.remove(os.path.join(d, fn))
+                except Exception: pass
+        log.info("backup: копия сохранена в %s", d)
+    except Exception as e:
+        log.warning("backup: не удалось сохранить копию: %s", e)
+
+_BACKUP_TIMER = None
+def backup_soon(delay=30):
+    global _BACKUP_TIMER
+    if _BACKUP_TIMER:
+        try: _BACKUP_TIMER.cancel()
+        except Exception: pass
+    _BACKUP_TIMER = threading.Timer(delay, backup_now)
+    _BACKUP_TIMER.daemon = True
+    try:
+        _BACKUP_TIMER.start()
+    except Exception:
+        pass
+
+def backup_loop():
+    # раз в час проверяем, есть ли срез за сегодня; если нет — делаем
+    while True:
+        try:
+            if not os.path.exists(os.path.join(backup_dir(), "schedule_%s.db" % today_iso())):
+                backup_now()
+        except Exception:
+            pass
+        time.sleep(3600)
 
 def init_db():
     execq("""CREATE TABLE IF NOT EXISTS staff(
@@ -342,7 +407,7 @@ def cmd_help(m):
         "<code>/привязать Фамилия</code> (reply на сообщение человека)\n"
         "<code>/удалить_сотрудника Имя</code>, <code>/удалить_немогу Имя даты</code>\n"
         "<code>/админ КОД</code> — стать админом\n"
-        "<code>/бэкап</code> — скачать резервную копию базы\n"
+        "<code>/бэкап</code> — скачать резервную копию базы (можно /бэкап 2026-12-20)\n"
         "<code>/журнал [N]</code> — кто и когда менял график\n"
         "<code>/очистить [месяц год]</code> — очистить дежурства месяца (с подтверждением)\n"
         "<code>/заморозка</code> — запретить/разрешить изменения графика не-админам\n"
@@ -514,6 +579,18 @@ def cmd_schedule(m):
 def cmd_backup(m):
     if not is_admin(m.from_user.id):
         bot.reply_to(m, "Только для админов."); return
+    arg = cmd_args(m).strip()
+    if arg and re.match(r"^\d{4}-\d{2}-\d{2}$", arg):
+        p = os.path.join(backup_dir(), "schedule_%s.db" % arg)
+        if not os.path.exists(p):
+            bot.reply_to(m, "Копии за %s нет. Дневные копии хранятся 14 дней." % arg); return
+        try:
+            with open(p, "rb") as f:
+                bot.send_document(m.chat.id, f, caption="Резервная копия базы за %s" % arg)
+        except Exception as e:
+            bot.reply_to(m, "Не удалось отправить копию: %s" % e)
+        return
+    backup_now()
     try:
         with open(DB_NAME, "rb") as f:
             bot.send_document(m.chat.id, f, caption="Резервная копия базы %s" % today_iso())
@@ -1290,6 +1367,7 @@ def main():
     global BOT_USERNAME
     seed_staff()
     threading.Thread(target=start_web, daemon=True).start()
+    threading.Thread(target=backup_loop, daemon=True).start()
     try:
         BOT_USERNAME = bot.get_me().username or ""
         log.info("bot: username @%s", BOT_USERNAME)
