@@ -29,6 +29,14 @@
   .mailbtn { flex: 1; border: 1px solid #d6dbe3; background: #fff; border-radius: 10px; padding: 10px; font-size: 14px; font-weight: 600; color: #2f80ed; cursor: pointer; }
   .mailbtn.vac { color: #b7791f; }
   .mailbtn:active { background: #f0f4fa; }
+  .freeze { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; cursor: pointer; user-select: none; }
+  .freeze input { display: none; }
+  .freeze .sl { width: 42px; height: 24px; border-radius: 12px; background: #c7cdd6; position: relative; transition: background .15s; flex: 0 0 auto; }
+  .freeze .sl::after { content: ""; position: absolute; left: 2px; top: 2px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: left .15s; }
+  .freeze input:checked + .sl { background: #e03131; }
+  .freeze input:checked + .sl::after { left: 20px; }
+  .frozenbar { display: none; background: #fdecea; color: #b3261e; border-radius: 10px; padding: 8px 12px; margin: 6px 0; font-size: 13px; font-weight: 600; }
+  .frozenbar.show { display: block; }
   .norm { margin: 6px 0; font-size: 14px; color: #333; }
   .wrap { overflow-x: auto; background: #fff; border-radius: 12px; padding: 4px; }
   table { border-collapse: collapse; font-size: 13px; }
@@ -86,6 +94,14 @@
   <div class="mailrow" id="clearRow">
     <button class="mailbtn" style="color:#b3261e" onclick="clearMonth()">🧹 Очистить дежурства месяца</button>
   </div>
+  <div class="mailrow" id="freezeRow">
+    <div class="freeze">
+      <input type="checkbox" id="freezeChk" onchange="onFreezeToggle(this)">
+      <i class="sl"></i>
+      <span id="freezeLbl">Заморозка графика</span>
+    </div>
+  </div>
+  <div class="frozenbar" id="frozenBar">🔒 График заморожен администратором — изменения недоступны</div>
   <div class="norm" id="normLine"></div>
   <div class="wrap">
     <table id="tbl"></table>
@@ -169,6 +185,14 @@ function renderMe() {
   if (mr) mr.className = "mailrow" + (profile.admin ? " show" : "");
   const cr = document.getElementById("clearRow");
   if (cr) cr.className = "mailrow" + (profile.admin ? " show" : "");
+  const fr = document.getElementById("freezeRow");
+  if (fr) fr.className = "mailrow" + (profile.admin ? " show" : "");
+  const chk = document.getElementById("freezeChk");
+  if (chk) chk.checked = !!profile.frozen;
+  const fl = document.getElementById("freezeLbl");
+  if (fl) fl.textContent = profile.frozen ? "График заморожен" : "Заморозка графика";
+  const fb = document.getElementById("frozenBar");
+  if (fb) fb.className = "frozenbar" + (profile.frozen && !profile.admin ? " show" : "");
 }
 
 async function load() {
@@ -232,6 +256,33 @@ async function clearMonth() {
     toast("🧹 Очищено дежурств: " + j.deleted);
     await load();
   } catch(e) { toast("Сервер не ответил", true); }
+}
+
+// заморозка графика (ползунок, только админ): пока включена — меняют только админы
+async function onFreezeToggle(el) {
+  if (!profile || !profile.admin) { el.checked = !el.checked; return; }
+  const want = el.checked;
+  const ask = want
+    ? "Заморозить график?\nСотрудники не смогут вносить изменения до разморозки."
+    : "Разморозить график?\nСотрудники снова смогут вносить изменения.";
+  const ok = (tg && tg.showConfirm)
+    ? await new Promise(res => tg.showConfirm(ask, res))
+    : window.confirm(ask);
+  if (!ok) { el.checked = !want; return; }
+  try {
+    const r = await fetch("/api/freeze", {
+      method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ frozen: want, uid: profile.id, initData: (tg && tg.initData) || "" })
+    });
+    const j = await r.json();
+    if (!r.ok) { el.checked = !want; toast(j.error || "Не получилось", true); return; }
+    profile.frozen = want;
+    const fl = document.getElementById("freezeLbl");
+    if (fl) fl.textContent = want ? "График заморожен" : "Заморозка графика";
+    const fb = document.getElementById("frozenBar");
+    if (fb) fb.className = "frozenbar";
+    toast(want ? "🔒 График заморожен" : "🔓 График открыт");
+  } catch(e) { el.checked = !want; toast("Сервер не ответил", true); }
 }
 
 // одинарный тап — дежурство (админ) или «не могу» на своей строке;

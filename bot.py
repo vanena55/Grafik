@@ -118,6 +118,14 @@ def get_setting(key):
 def set_setting(key, value):
     execq("INSERT OR REPLACE INTO settings(key, value) VALUES(?,?)", (key, value))
 
+def is_frozen():
+    return get_setting("frozen") == "1"
+
+def set_frozen(on):
+    set_setting("frozen", "1" if on else "0")
+
+FROZEN_MSG = "🔒 График заморожен администратором — изменения пока недоступны. Попробуйте позже."
+
 def find_staff(name_part):
     # поиск фамилии без учёта регистра — корректно для кириллицы
     s = (name_part or "").strip().casefold()
@@ -153,6 +161,8 @@ AUDIT_LABELS = {
     "unavail_del": "🗑 убраны записи",
     "staff_del": "🗑 сотрудник удалён",
     "clear": "🧹 очистка графика",
+    "freeze": "🔒 заморозка графика",
+    "unfreeze": "🔓 разморозка графика",
 }
 
 def log_audit(actor_tg_id, action, target, details=""):
@@ -335,6 +345,7 @@ def cmd_help(m):
         "<code>/бэкап</code> — скачать резервную копию базы\n"
         "<code>/журнал [N]</code> — кто и когда менял график\n"
         "<code>/очистить [месяц год]</code> — очистить дежурства месяца (с подтверждением)\n"
+        "<code>/заморозка</code> — запретить/разрешить изменения графика не-админам\n"
         "<code>/почта адрес</code> — куда присылать график\n"
         "<code>/отправить [месяц год]</code> — таблица графика на почту\n"
         "",
@@ -383,6 +394,8 @@ def cmd_otpusk(m):
     handle_unavail(m, "vac")
 
 def handle_unavail(m, kind):
+    if not is_admin(m.from_user.id) and is_frozen():
+        bot.reply_to(m, FROZEN_MSG); return
     person = staff_by_tg(m.from_user.id)
     if not person:
         bot.reply_to(m, "Сначала привяжите себя: <code>/я Фамилия</code>")
@@ -434,6 +447,8 @@ def cb_cancel(c):
     now = time.time()
     for k in [k for k, v in _BATCHES.items() if now - v["ts"] > 86400]:
         _BATCHES.pop(k, None)
+    if not is_admin(c.from_user.id) and is_frozen():
+        bot.answer_callback_query(c.id, FROZEN_MSG); return
     batch = _BATCHES.get(bid)
     person = staff_by_tg(c.from_user.id)
     if not person or not batch or batch["kind"] != kind or int(sid) != person["id"] or batch["staff_id"] != person["id"]:
@@ -452,6 +467,8 @@ def cb_cancel(c):
 
 @bot.message_handler(commands=["могу", "available"])
 def cmd_mogu(m):
+    if not is_admin(m.from_user.id) and is_frozen():
+        bot.reply_to(m, FROZEN_MSG); return
     person = staff_by_tg(m.from_user.id)
     if not person:
         bot.reply_to(m, "Сначала привяжите себя: <code>/я Фамилия</code>")
@@ -565,6 +582,33 @@ def cb_clear(c):
     bot.answer_callback_query(c.id, "Очищено: %d дежурств." % n)
     try:
         bot.edit_message_text("🧹 Очищено дежурств за %s %d: %d.\n(запись в /журнал)" % (MONTH_NOM[month_ - 1], year_, n), c.message.chat.id, c.message.message_id)
+    except Exception:
+        pass
+
+@bot.message_handler(commands=["заморозка", "freeze"])
+def cmd_freeze(m):
+    if not is_admin(m.from_user.id):
+        bot.reply_to(m, "Заморозка графика — только для админов."); return
+    kb = types.InlineKeyboardMarkup()
+    if is_frozen():
+        kb.add(types.InlineKeyboardButton("🔓 Разморозить", callback_data="freeze:0"))
+        bot.reply_to(m, "🔒 График заморожен: сотрудники не могут вносить изменения.\nРазморозить?", reply_markup=kb)
+    else:
+        kb.add(types.InlineKeyboardButton("🔒 Заморозить", callback_data="freeze:1"))
+        bot.reply_to(m, "График открыт. Заморозить?\nДо разморозки менять график смогут только админы.", reply_markup=kb)
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("freeze:"))
+def cb_freeze(c):
+    if not is_admin(c.from_user.id):
+        bot.answer_callback_query(c.id, "Только для админов."); return
+    val = c.data.split(":")[1] == "1"
+    set_frozen(val)
+    log_audit(c.from_user.id, "freeze" if val else "unfreeze", "график", "")
+    bot.answer_callback_query(c.id, "Заморожено." if val else "Разморожено.")
+    try:
+        bot.edit_message_text("🔒 График заморожен: меняют только админы.\nВключить/выключить — кнопка в мини-аппе или /заморозка." if val
+                              else "🔓 График открыт — все снова могут вносить изменения.",
+                              c.message.chat.id, c.message.message_id)
     except Exception:
         pass
 
@@ -1037,6 +1081,7 @@ class Handler(BaseHTTPRequestHandler):
             "id": tg_id,
             "name": (srow["name"] if srow else ""),
             "admin": is_admin(tg_id) if tg_id else False,
+            "frozen": is_frozen(),
         }}
 
     def resolve_identity(self, body, query_string=""):
@@ -1076,7 +1121,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
-        if u.path not in ("/api/duty", "/api/toggle", "/api/me", "/api/send", "/api/clear"):
+        if u.path not in ("/api/duty", "/api/toggle", "/api/me", "/api/send", "/api/clear", "/api/freeze"):
             self._send(404, "404", "text/plain; charset=utf-8"); return
         try:
             length = int(self.headers.get("Content-Length", 0))
@@ -1152,10 +1197,24 @@ class Handler(BaseHTTPRequestHandler):
             log_audit(tg_id, "clear", "%04d-%02d" % (year_, month_), "удалено дежурств: %d" % n)
             self._send(200, json.dumps({"ok": True, "deleted": n}, ensure_ascii=False)); return
 
+        if u.path == "/api/freeze":
+            # заморозка графика: пока включена — меняют только админы
+            tg_id = self.resolve_identity(body, u.query)
+            if not tg_id:
+                self._send(401, json.dumps({"error": "Не удалось определить, кто вы. Откройте график кнопкой в боте."}, ensure_ascii=False)); return
+            if not is_admin(tg_id):
+                self._send(403, json.dumps({"error": "Заморозка графика — только для админов."}, ensure_ascii=False)); return
+            frozen = str(body.get("frozen", "")).lower() in ("1", "true", "yes")
+            set_frozen(frozen)
+            log_audit(tg_id, "freeze" if frozen else "unfreeze", "график", "")
+            self._send(200, json.dumps({"ok": True, "frozen": frozen}, ensure_ascii=False)); return
+
         tg_id = self.resolve_identity(body, u.query)
         if not tg_id:
             self._send(401, json.dumps({"error": "Не удалось определить, кто вы. Откройте график кнопкой в боте."}, ensure_ascii=False)); return
         admin = is_admin(tg_id)
+        if not admin and is_frozen():
+            self._send(409, json.dumps({"error": FROZEN_MSG}, ensure_ascii=False)); return
         try:
             staff_id = int(body.get("staff_id") or body.get("staffId"))
             day = str(body.get("day"))
