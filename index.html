@@ -83,6 +83,9 @@
     <button class="mailbtn" onclick="sendMail('duties')">✉ Дежурства на почту</button>
     <button class="mailbtn vac" onclick="sendMail('vac')">✉ Отпуска на почту</button>
   </div>
+  <div class="mailrow" id="clearRow">
+    <button class="mailbtn" style="color:#b3261e" onclick="clearMonth()">🧹 Очистить дежурства месяца</button>
+  </div>
   <div class="norm" id="normLine"></div>
   <div class="wrap">
     <table id="tbl"></table>
@@ -164,6 +167,8 @@ function renderMe() {
     : (profile.name ? "Тапайте клетки своей строки — это «не могу»" : "Сначала привяжите себя: /я Фамилия");
   const mr = document.getElementById("mailRow");
   if (mr) mr.className = "mailrow" + (profile.admin ? " show" : "");
+  const cr = document.getElementById("clearRow");
+  if (cr) cr.className = "mailrow" + (profile.admin ? " show" : "");
 }
 
 async function load() {
@@ -206,6 +211,26 @@ async function sendMail(kind) {
     const j = await r.json();
     if (!r.ok) { toast(j.error || "Не получилось", true); return; }
     toast("✅ Отправлено на " + j.to);
+  } catch(e) { toast("Сервер не ответил", true); }
+}
+
+// очистка дежурств показанного месяца — только админ, только после подтверждения
+async function clearMonth() {
+  if (!profile || !profile.admin) return;
+  const ask = "Удалить ВСЕ дежурства за " + MONTHS[month-1] + " " + year + "?\n«Не могу» и отпуска не тронутся.";
+  const ok = (tg && tg.showConfirm)
+    ? await new Promise(res => tg.showConfirm(ask, res))
+    : window.confirm(ask);
+  if (!ok) { toast("Очистка отменена."); return; }
+  try {
+    const r = await fetch("/api/clear", {
+      method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ year: year, month: month, uid: profile.id, initData: (tg && tg.initData) || "" })
+    });
+    const j = await r.json();
+    if (!r.ok) { toast(j.error || "Не получилось", true); return; }
+    toast("🧹 Очищено дежурств: " + j.deleted);
+    await load();
   } catch(e) { toast("Сервер не ответил", true); }
 }
 

@@ -152,6 +152,7 @@ AUDIT_LABELS = {
     "vac_del": "➖ отпуск снят",
     "unavail_del": "🗑 убраны записи",
     "staff_del": "🗑 сотрудник удалён",
+    "clear": "🧹 очистка графика",
 }
 
 def log_audit(actor_tg_id, action, target, details=""):
@@ -333,6 +334,7 @@ def cmd_help(m):
         "<code>/админ КОД</code> — стать админом\n"
         "<code>/бэкап</code> — скачать резервную копию базы\n"
         "<code>/журнал [N]</code> — кто и когда менял график\n"
+        "<code>/очистить [месяц год]</code> — очистить дежурства месяца (с подтверждением)\n"
         "<code>/почта адрес</code> — куда присылать график\n"
         "<code>/отправить [месяц год]</code> — таблица графика на почту\n"
         "",
@@ -519,6 +521,52 @@ def cmd_journal(m):
                                               AUDIT_LABELS.get(r["action"], r["action"]),
                                               r["target"], (": " + r["details"]) if r["details"] else ""))
     bot.reply_to(m, "🕘 Журнал изменений (последние %d):\n\n%s" % (len(rows), "\n".join(lines)))
+
+@bot.message_handler(commands=["очистить", "clear"])
+def cmd_clear(m):
+    if not is_admin(m.from_user.id):
+        bot.reply_to(m, "Очистка графика — только для админов."); return
+    arg = cmd_args(m)
+    month_ = date.today().month
+    year_ = date.today().year
+    if arg:
+        mm = re.search(r"\b(20\d{2})\b", arg)
+        if mm:
+            year_ = int(mm.group(1))
+            arg = arg.replace(mm.group(1), "")
+        month_names = [MONTHS[w] for w in re.findall(r"[а-яё]+", arg.lower()) if w in MONTHS]
+        if month_names:
+            month_ = _resolve_month(month_names)
+    n = q("SELECT COUNT(*) AS c FROM duties WHERE day LIKE ?",
+          ("%04d-%02d-%%" % (year_, month_),), one=True)["c"]
+    kb = types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton("🗑 Да, очистить", callback_data="clear:%04d%02d" % (year_, month_)),
+           types.InlineKeyboardButton("✕ Нет", callback_data="clearno:%04d%02d" % (year_, month_)))
+    bot.reply_to(m, "⚠ Удалить ВСЕ дежурства за %s %d?\n«Не могу» и отпуска не тронутся.\nСейчас в этом месяце дежурств: %d." % (MONTH_NOM[month_ - 1], year_, n), reply_markup=kb)
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("clearno:"))
+def cb_clear_no(c):
+    bot.answer_callback_query(c.id, "Отменено.")
+    try:
+        bot.edit_message_text("Очистка отменена — график не тронут.", c.message.chat.id, c.message.message_id)
+    except Exception:
+        pass
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("clear:"))
+def cb_clear(c):
+    if not is_admin(c.from_user.id):
+        bot.answer_callback_query(c.id, "Только для админов."); return
+    parts = c.data.split(":")
+    if len(parts) != 2 or not re.match(r"^\d{6}$", parts[1]):
+        bot.answer_callback_query(c.id, "Запись устарела."); return
+    year_, month_ = int(parts[1][:4]), int(parts[1][4:6])
+    n = execq("DELETE FROM duties WHERE day LIKE ?", ("%04d-%02d-%%" % (year_, month_),))
+    log_audit(c.from_user.id, "clear", "%04d-%02d" % (year_, month_), "удалено дежурств: %d" % n)
+    bot.answer_callback_query(c.id, "Очищено: %d дежурств." % n)
+    try:
+        bot.edit_message_text("🧹 Очищено дежурств за %s %d: %d.\n(запись в /журнал)" % (MONTH_NOM[month_ - 1], year_, n), c.message.chat.id, c.message.message_id)
+    except Exception:
+        pass
 
 # ---------- отправка графика на почту ----------
 MAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -1028,7 +1076,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
-        if u.path not in ("/api/duty", "/api/toggle", "/api/me", "/api/send"):
+        if u.path not in ("/api/duty", "/api/toggle", "/api/me", "/api/send", "/api/clear"):
             self._send(404, "404", "text/plain; charset=utf-8"); return
         try:
             length = int(self.headers.get("Content-Length", 0))
@@ -1085,6 +1133,24 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(500, json.dumps({"error": "Не удалось отправить письмо: %s" % e}, ensure_ascii=False)); return
             log.info("api/send: kind=%s за %02d-%02d на %s (админ %s)", kind, year_, month_, to, tg_id)
             self._send(200, json.dumps({"ok": True, "to": to}, ensure_ascii=False)); return
+
+        if u.path == "/api/clear":
+            # очистка дежурств за месяц — только админ (подтверждение в мини-аппе)
+            tg_id = self.resolve_identity(body, u.query)
+            if not tg_id:
+                self._send(401, json.dumps({"error": "Не удалось определить, кто вы. Откройте график кнопкой в боте."}, ensure_ascii=False)); return
+            if not is_admin(tg_id):
+                self._send(403, json.dumps({"error": "Очистка графика — только для админов."}, ensure_ascii=False)); return
+            t = date.today()
+            try:
+                year_ = int(body.get("year") or t.year)
+                month_ = int(body.get("month") or t.month)
+                assert 1 <= month_ <= 12 and 2000 <= year_ <= 2100
+            except Exception:
+                self._send(400, json.dumps({"error": "Неверный месяц."}, ensure_ascii=False)); return
+            n = execq("DELETE FROM duties WHERE day LIKE ?", ("%04d-%02d-%%" % (year_, month_),))
+            log_audit(tg_id, "clear", "%04d-%02d" % (year_, month_), "удалено дежурств: %d" % n)
+            self._send(200, json.dumps({"ok": True, "deleted": n}, ensure_ascii=False)); return
 
         tg_id = self.resolve_identity(body, u.query)
         if not tg_id:
