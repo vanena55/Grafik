@@ -94,7 +94,7 @@ def execq(sql, args=()):
     con = sqlite3.connect(DB_NAME)
     cur = con.execute(sql, args); con.commit(); con.close()
     try:
-        if not sql.strip().upper().startswith(("SELECT", "PRAGMA", "CREATE")):
+        if not sql.strip().upper().startswith(("SELECT", "PRAGMA", "CREATE", "ALTER")):
             backup_soon()
     except Exception:
         pass
@@ -172,6 +172,11 @@ def init_db():
                 staff_id INTEGER, day TEXT, kind TEXT, created_at TEXT)""")
     execq("""CREATE TABLE IF NOT EXISTS admins(tg_id INTEGER UNIQUE, created_at TEXT)""")
     execq("""CREATE TABLE IF NOT EXISTS settings(key TEXT UNIQUE, value TEXT)""")
+    # миграции для «замены» (дежурство за другого сотрудника)
+    try: execq("ALTER TABLE staff ADD COLUMN cover INTEGER DEFAULT 0")
+    except Exception: pass
+    try: execq("ALTER TABLE duties ADD COLUMN cover_id INTEGER")
+    except Exception: pass
     execq("""CREATE TABLE IF NOT EXISTS audit(
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 ts TEXT, actor TEXT, action TEXT, target TEXT, details TEXT)""")
@@ -228,6 +233,8 @@ AUDIT_LABELS = {
     "clear": "🧹 очистка графика",
     "freeze": "🔒 заморозка графика",
     "unfreeze": "🔓 разморозка графика",
+    "cover_set": "👥 дежурство за другого",
+    "cover_flag": "🏷 строка «дежурит другой»",
 }
 
 def log_audit(actor_tg_id, action, target, details=""):
@@ -381,6 +388,7 @@ def apply_bot_commands():
             types.BotCommand("all",       "сводка по всем"),
             types.BotCommand("id",        "ваш Telegram ID"),
             types.BotCommand("backup",    "резервная копия базы"),
+            types.BotCommand("cover",     "строки «дежурит другой» (админ)"),
             types.BotCommand("mail",      "адрес для графика на почту (админ)"),
             types.BotCommand("send",      "отправить график Excel на почту (админ)"),
         ])
@@ -408,6 +416,7 @@ def cmd_help(m):
         "<code>/удалить_сотрудника Имя</code>, <code>/удалить_немогу Имя даты</code>\n"
         "<code>/админ КОД</code> — стать админом\n"
         "<code>/бэкап</code> — скачать резервную копию базы (можно /бэкап 2026-12-20)\n"
+        "<code>/замена</code> — строки, где под фамилией дежурит другой (админ)\n"
         "<code>/журнал [N]</code> — кто и когда менял график\n"
         "<code>/очистить [месяц год]</code> — очистить дежурства месяца (с подтверждением)\n"
         "<code>/заморозка</code> — запретить/разрешить изменения графика не-админам\n"
@@ -596,6 +605,35 @@ def cmd_backup(m):
             bot.send_document(m.chat.id, f, caption="Резервная копия базы %s" % today_iso())
     except Exception as e:
         bot.reply_to(m, "Не удалось отправить копию: %s" % e)
+
+@bot.message_handler(commands=["замена", "cover"])
+def cmd_cover(m):
+    if not is_admin(m.from_user.id):
+        bot.reply_to(m, "Только для админов."); return
+    arg = cmd_args(m).strip()
+    if not arg:
+        rows = [dict(r) for r in q("SELECT id, name FROM staff WHERE cover=1 ORDER BY id")]
+        if not rows:
+            bot.reply_to(m, "Пока ни одна строка не помечена как «дежурит другой».\n\n/замена Фамилия вкл — пометить строку\n/замена Фамилия выкл — снять пометку")
+            return
+        bot.reply_to(m, "Строки «дежурит другой»:\n" + "\n".join("• " + r["name"] for r in rows) +
+                     "\n\nТап по дежурству в такой строке: «ОК» — указать, кто дежурит; «Отмена» — снять дежурство.")
+        return
+    parts = arg.split()
+    if len(parts) < 2 or parts[-1].lower() not in ("вкл", "выкл"):
+        bot.reply_to(m, "Как пользоваться: /замена Фамилия вкл  или  /замена Фамилия выкл"); return
+    on = parts[-1].lower() == "вкл"
+    hits = find_staff(" ".join(parts[:-1]))
+    if not hits:
+        bot.reply_to(m, "Не нашёл сотрудника «%s» в списке." % arg); return
+    if len(hits) > 1:
+        bot.reply_to(m, "Уточните фамилию: " + ", ".join(h["name"] for h in hits)); return
+    execq("UPDATE staff SET cover=? WHERE id=?", (1 if on else 0, hits[0]["id"]))
+    log_audit(m.from_user.id, "cover_flag", hits[0]["name"], "вкл" if on else "выкл")
+    if on:
+        bot.reply_to(m, "🏷 Строка «%s» помечена: под этой фамилией дежурит кто-то другой.\nПри постановке дежурства бот спросит, кто именно — фамилию можно пропустить и указать позже." % hits[0]["name"])
+    else:
+        bot.reply_to(m, "Пометка со строки «%s» снята. Уже поставленные дежурства сохранены." % hits[0]["name"])
 
 @bot.message_handler(commands=["журнал", "log"])
 def cmd_journal(m):
@@ -790,12 +828,28 @@ def _day_header(year, ndays, month, off):
                     % ("off" if off(ds) else "", d, month))
     return head
 
+def duty_hours(ds):
+    # часы дежурства: 16 — будний день, 17 — пятница, 24 — выходной/праздник
+    # (производственный календарь — единый источник из miniapp/index.html)
+    hol, work_sat = _load_calendar()
+    d = date.fromisoformat(ds)
+    is_off = (d.weekday() >= 5 and ds not in work_sat) or ds in hol.get(d.year, set())
+    if is_off:
+        return 24
+    return 17 if d.weekday() == 4 else 16
+
 def schedule_duties_html(year, month):
     # график дежурств: как бумажная таблица; отметки «не могу» НЕ наносятся
     ndays, off, norm, staff, duty, unav = _sched_common(year, month)
+    flagged = {r["id"]: bool(r["cover"]) for r in q("SELECT id, cover FROM staff")}
+    covers = {}
+    for r in q("SELECT staff_id, day, cover_id FROM duties WHERE cover_id NOT NULL"):
+        cn = q("SELECT name FROM staff WHERE id=?", (r["cover_id"],), one=True)
+        covers[(r["staff_id"], r["day"])] = cn["name"] if cn else "?"
     def cell(sid, ds):
         if ds in duty.get(sid, ()):
-            return '<td class="duty">%s</td>' % ("24,0" if off(ds) else "16,0")
+            mark = "*" if flagged.get(sid) else ""
+            return '<td class="duty">%s</td>' % (("%.1f" % duty_hours(ds)).replace(".", ",") + mark)
         if ds in unav.get(sid, {}).get("vac", ()):
             return '<td class="vac">о</td>'
         return '<td class="off"></td>' if off(ds) else "<td></td>"
@@ -808,7 +862,7 @@ def schedule_duties_html(year, month):
             ds = "%04d-%02d-%02d" % (year, month, d)
             cells.append(cell(s["id"], ds))
             if ds in duty.get(s["id"], ()):
-                hours += 24 if off(ds) else 16
+                hours += duty_hours(ds)
                 total_cnt[d] = total_cnt.get(d, 0) + 1
         rows.append('<tr><td class="name">%s</td>%s<td class="sum">%d</td></tr>'
                     % (esc(s["name"]), "".join(cells), hours))
@@ -820,7 +874,7 @@ def schedule_duties_html(year, month):
         "<title>%s</title>" % esc(title),
         "</style></head><body>",
         "<h1>%s</h1>" % esc(title),
-        "<div class='legend'>Обозначения: 24,0/16,0 — дежурство (часы); о — отпуск; серым выделены выходные и праздники. Отметки «не могу» на этот график не наносятся — их видно в мини-аппе. Нижняя строка — сколько человек дежурят в этот день. Таблицу можно листать вбок.</div>",
+        "<div class='legend'>Обозначения: 24,0/17,0/16,0 — дежурство (часы: выходной/праздник, пятница, будний); * — дежурство за другого сотрудника; о — отпуск; серым выделены выходные и праздники. Отметки «не могу» на этот график не наносятся — их видно в мини-аппе. Нижняя строка — сколько человек дежурят в этот день. Таблицу можно листать вбок.</div>",
         "<button class='noprint' onclick='window.print()'>🖨 Печать</button>",
         "<div class='sc'><table><tr><th class='name'>ФИО</th>%s<th>Часы</th></tr>" % "".join(head),
         "".join(rows),
@@ -829,6 +883,20 @@ def schedule_duties_html(year, month):
     ]
     if vac_rows:
         html += ["<h2>Отпуска в этом месяце</h2><ul>%s</ul>" % "".join(vac_rows)]
+    note_rows = []
+    for s in staff:
+        if not flagged.get(s["id"]):
+            continue
+        dlist = sorted(x for x in duty.get(s["id"], ()) if x[:7] == "%04d-%02d" % (year, month))
+        if not dlist:
+            continue
+        items = []
+        for ds in dlist:
+            who = covers.get((s["id"], ds))
+            items.append("%s.%s — %s" % (ds[8:10], ds[5:7], who if who else "кто — уточняется"))
+        note_rows.append("<li><b>%s</b>: %s</li>" % (esc(s["name"]), "; ".join(items)))
+    if note_rows:
+        html += ["<h2>Дежурства за других сотрудников</h2><ul>%s</ul>" % "".join(note_rows)]
     html += ["</body></html>"]
     return "\n".join(html), None
 
@@ -1105,10 +1173,14 @@ def find_index_html():
     return None
 
 def schedule_json(year, month):
-    staff = [dict(r) for r in q("SELECT id, name, tg_id FROM staff ORDER BY id")]
+    staff = [dict(r) for r in q("SELECT id, name, tg_id, cover FROM staff ORDER BY id")]
     duties = {}
     for r in q("SELECT staff_id, day FROM duties"):
         duties.setdefault(r["staff_id"], []).append(r["day"])
+    cover = {}
+    for r in q("SELECT staff_id, day, cover_id FROM duties WHERE cover_id NOT NULL"):
+        cn = q("SELECT name FROM staff WHERE id=?", (r["cover_id"],), one=True)
+        cover.setdefault(r["staff_id"], {})[r["day"]] = cn["name"] if cn else "?"
     unavail = {}
     for r in q("SELECT staff_id, day, kind FROM unavail"):
         unavail.setdefault(r["staff_id"], {}).setdefault(r["kind"], []).append(r["day"])
@@ -1116,7 +1188,7 @@ def schedule_json(year, month):
     import calendar
     return {"year": year, "month": month,
             "days": [date(year, month, d).isoformat() for d in range(1, calendar.monthrange(year, month)[1] + 1)],
-            "staff": staff, "duties": duties, "unavail": unavail, "admins": admins}
+            "staff": staff, "duties": duties, "unavail": unavail, "cover": cover, "admins": admins}
 
 def extract_uid(body, query_string=""):
     # достаёт uid из тела запроса или адресной строки — запасной канал, если подписи нет
@@ -1198,7 +1270,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
-        if u.path not in ("/api/duty", "/api/toggle", "/api/me", "/api/send", "/api/clear", "/api/freeze"):
+        if u.path not in ("/api/duty", "/api/toggle", "/api/me", "/api/send", "/api/clear", "/api/freeze", "/api/cover"):
             self._send(404, "404", "text/plain; charset=utf-8"); return
         try:
             length = int(self.headers.get("Content-Length", 0))
@@ -1286,6 +1358,42 @@ class Handler(BaseHTTPRequestHandler):
             log_audit(tg_id, "freeze" if frozen else "unfreeze", "график", "")
             self._send(200, json.dumps({"ok": True, "frozen": frozen}, ensure_ascii=False)); return
 
+        if u.path == "/api/cover":
+            # кто именно дежурит за сотрудника со «строкой-заменой» — только админ
+            tg_id = self.resolve_identity(body, u.query)
+            if not tg_id:
+                self._send(401, json.dumps({"error": "Не удалось определить, кто вы. Откройте график кнопкой в боте."}, ensure_ascii=False)); return
+            if not is_admin(tg_id):
+                self._send(403, json.dumps({"error": "Назначение дежурств — за админом."}, ensure_ascii=False)); return
+            try:
+                staff_id = int(body.get("staff_id") or body.get("staffId"))
+                day = str(body.get("day"))
+                datetime.strptime(day, "%Y-%m-%d")
+            except Exception:
+                self._send(400, json.dumps({"error": "Неверные данные."}, ensure_ascii=False)); return
+            srow = q("SELECT name, cover FROM staff WHERE id=?", (staff_id,), one=True)
+            if not srow:
+                self._send(404, json.dumps({"error": "Сотрудник не найден."}, ensure_ascii=False)); return
+            if not srow["cover"]:
+                self._send(400, json.dumps({"error": "Эта строка не помечена как «дежурит другой» (команда /замена)."}, ensure_ascii=False)); return
+            if not q("SELECT 1 FROM duties WHERE staff_id=? AND day=?", (staff_id, day), one=True):
+                self._send(409, json.dumps({"error": "Сначала поставьте дежурство тапом по клетке."}, ensure_ascii=False)); return
+            name = str(body.get("name") or "").strip()
+            if not name:
+                execq("UPDATE duties SET cover_id=NULL WHERE staff_id=? AND day=?", (staff_id, day))
+                log_audit(tg_id, "cover_set", srow["name"], day + " — фамилия не указана")
+                self._send(200, json.dumps({"ok": True, "cover": ""}, ensure_ascii=False)); return
+            hits = find_staff(name)
+            if not hits:
+                self._send(400, json.dumps({"error": "Фамилия не найдена в списке сотрудников."}, ensure_ascii=False)); return
+            if len(hits) > 1:
+                self._send(400, json.dumps({"error": "Уточните фамилию: " + ", ".join(h["name"] for h in hits)}, ensure_ascii=False)); return
+            if hits[0]["id"] == staff_id:
+                self._send(400, json.dumps({"error": "Укажите того, кто дежурит вместо %s." % srow["name"]}, ensure_ascii=False)); return
+            execq("UPDATE duties SET cover_id=? WHERE staff_id=? AND day=?", (hits[0]["id"], staff_id, day))
+            log_audit(tg_id, "cover_set", srow["name"], "%s — за него: %s" % (day, hits[0]["name"]))
+            self._send(200, json.dumps({"ok": True, "cover": hits[0]["name"]}, ensure_ascii=False)); return
+
         tg_id = self.resolve_identity(body, u.query)
         if not tg_id:
             self._send(401, json.dumps({"error": "Не удалось определить, кто вы. Откройте график кнопкой в боте."}, ensure_ascii=False)); return
@@ -1299,7 +1407,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self._send(400, json.dumps({"error": "Неверные данные."}, ensure_ascii=False)); return
 
-        target_row = q("SELECT name FROM staff WHERE id=?", (staff_id,), one=True)
+        target_row = q("SELECT name, cover FROM staff WHERE id=?", (staff_id,), one=True)
         target_name = target_row["name"] if target_row else "ID %d" % staff_id
 
         me = staff_by_tg(tg_id)
@@ -1340,7 +1448,8 @@ class Handler(BaseHTTPRequestHandler):
         if admin:
             execq("INSERT OR IGNORE INTO duties(staff_id, day) VALUES(?,?)", (staff_id, day))
             log_audit(tg_id, "duty_set", target_name, day)
-            self._send(200, json.dumps({"ok": True, "duty": True, "unavail": False}, ensure_ascii=False))
+            self._send(200, json.dumps({"ok": True, "duty": True, "unavail": False,
+                                        "cover": bool(target_row and target_row["cover"])}, ensure_ascii=False))
         else:
             execq("INSERT INTO unavail(staff_id, day, kind, created_at) VALUES(?,?,?,?)",
                   (staff_id, day, "busy", today_iso()))
@@ -1361,6 +1470,13 @@ def seed_staff():
             execq("INSERT INTO staff(name, created_at) VALUES(?,?)", (name, today_iso()))
     for aid in ADMIN_IDS:
         execq("INSERT OR IGNORE INTO admins(tg_id, created_at) VALUES(?,?)", (aid, today_iso()))
+    # «мертвая душа»: строка, под которой дежурит кто-то другой (однократно)
+    if not get_setting("seed_cover_done"):
+        row = q("SELECT id FROM staff WHERE name LIKE 'Евсеев%'", one=True)
+        if row:
+            execq("UPDATE staff SET cover=1 WHERE id=?", (row["id"],))
+            log.info("db: строка-замена отмечена для Евсеева")
+        set_setting("seed_cover_done", "1")
     log.info("db: база живёт в %s", DB_NAME)
 
 def main():
