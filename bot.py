@@ -228,6 +228,8 @@ AUDIT_LABELS = {
     "busy_del": "➖ «не может» снято",
     "vac_add": "➕ отпуск",
     "vac_del": "➖ отпуск снят",
+    "vac2_add": "➕ доп. отпуск",
+    "vac2_del": "➖ доп. отпуск снят",
     "unavail_del": "🗑 убраны записи",
     "staff_del": "🗑 сотрудник удалён",
     "clear": "🧹 очистка графика",
@@ -305,6 +307,31 @@ def parse_dates(text, year_hint=None):
                 dates.append(date(year, month, dd))
             except ValueError:
                 pass
+
+    # период «с ДД.ММ(.ГГГГ) по ДД.ММ(.ГГГГ)»: «с 1.04 по 20.04.2027»
+    for m in re.finditer(r"\bс\s*(\d{1,2})(?:\.(\d{1,2})(?:\.(\d{2,4}))?)?\s+по\s+(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?\b", t):
+        d1, m1, y1, d2, m2, y2 = m.groups()
+        try:
+            def _yr(yg, mn):
+                if yg:
+                    yv = int(yg)
+                    return yv + 2000 if yv < 100 else yv
+                return _year_for(mn, year_hint)
+            ms = int(m1) if m1 else int(m2)
+            start = date(_yr(y1, ms), ms, int(d1))
+            end = date(_yr(y2, int(m2)), int(m2), int(d2))
+            if end < start:
+                if not y2:
+                    end = date(end.year + 1, int(m2), int(d2))
+                else:
+                    continue
+            if (end - start).days > 62:
+                continue
+            months_found.append(ms)
+            for i in range((end - start).days + 1):
+                dates.append(start + timedelta(days=i))
+        except ValueError:
+            pass
 
     for a, b, mon in re.findall(r"\b(?:с\s*)?(\d{1,2})\s*(?:по|—|-)\s*(\d{1,2})\s*(?:([а-яё]+))?\.?", t):
         month = None
@@ -385,6 +412,7 @@ def apply_bot_commands():
             types.BotCommand("unavail",   "не могу дежурить: даты"),
             types.BotCommand("available", "снять запрет: даты"),
             types.BotCommand("vacation",  "отпуск с … по …"),
+            types.BotCommand("vacation2","доп. отпуск с … по …"),
             types.BotCommand("all",       "сводка по всем"),
             types.BotCommand("id",        "ваш Telegram ID"),
             types.BotCommand("backup",    "резервная копия базы"),
@@ -402,7 +430,8 @@ def cmd_help(m):
         "📅 <b>График дежурств ОАиР КМХЦ</b>\n\n"
         "Пишите обычными словами (в группе или мне в личку):\n"
         "• <code>не могу 6, 7 января</code> — дни, когда не сможете дежурить\n"
-        "• <code>в отпуск с 5 по 20 июля</code>\n"
+        "• <code>в отпуск с 5 по 20 июля</code> или <code>с 1.04 по 20.04.2027</code>\n"
+        "• <code>доп отпуск с 1 по 10 августа</code> — дополнительный отпуск\n"
         "• <code>могу 6 января</code> — снять запрет на эти дни\n\n"
         "Команды:\n"
         "<code>/я Фамилия</code> — привязать себя к строке графика (один раз)\n"
@@ -463,9 +492,20 @@ def cmd_link_me(m):
 def cmd_nemogu(m):
     handle_unavail(m, "busy")
 
-@bot.message_handler(commands=["отпуск", "vacation"])
+def _kind_lbl(k):
+    return {"busy": "не может", "vac": "отпуск", "vac2": "доп. отпуск"}.get(k, k)
+
+def _dop_extra(text):
+    # «доп», «доп.» или «дополнительно…» — значит дополнительный отпуск
+    return bool(re.search(r"(?:^|[^а-яё])доп(?:[^а-яё]|$)|дополнит", text or ""))
+
+@bot.message_handler(commands=["отпуск", "vacation", "vacation2", "допотпуск"])
 def cmd_otpusk(m):
-    handle_unavail(m, "vac")
+    cmdname = (m.text or "").strip().split()[0].split("@")[0].lower()
+    if cmdname in ("/vacation2", "/допотпуск") or _dop_extra((cmd_args(m) or "").lower()):
+        handle_unavail(m, "vac2")
+    else:
+        handle_unavail(m, "vac")
 
 def handle_unavail(m, kind):
     if not is_admin(m.from_user.id) and is_frozen():
@@ -476,9 +516,9 @@ def handle_unavail(m, kind):
         return
     dates, _ = parse_dates(m.text)
     if not dates:
-        bot.reply_to(m, "Не понял даты. Пример: <code>не могу 6, 7 января</code> или <code>в отпуск с 5 по 20 июля</code>")
+        bot.reply_to(m, "Не понял даты. Пример: <code>не могу 6, 7 января</code>, <code>в отпуск с 5 по 20 июля</code> или <code>доп отпуск с 1 по 10 августа</code>")
         return
-    word = "не может" if kind == "busy" else "отпуск"
+    word = {"busy": "не может", "vac": "отпуск", "vac2": "дополнительный отпуск"}[kind]
     inserted, existed, conflicts = [], [], []
     for d in sorted(dates):
         ds = d.isoformat()
@@ -489,7 +529,7 @@ def handle_unavail(m, kind):
             if cur["kind"] == kind:
                 existed.append(d)
             else:
-                conflicts.append((d, "отпуск" if cur["kind"] == "vac" else "не может"))
+                conflicts.append((d, _kind_lbl(cur["kind"])))
             continue
         execq("INSERT INTO unavail(staff_id, day, kind, created_at) VALUES(?,?,?,?)",
               (person["id"], ds, kind, today_iso()))
@@ -509,7 +549,7 @@ def handle_unavail(m, kind):
         parts.append("Не трогаю (занято): %s." % ", ".join("%s — %s" % (d.strftime("%d.%m"), lbl) for d, lbl in conflicts))
     bid = uuid.uuid4().hex[:12]
     _BATCHES[bid] = {"kind": kind, "staff_id": person["id"], "days": [d.isoformat() for d in inserted], "ts": time.time()}
-    log_audit(m.from_user.id, "busy_add" if kind == "busy" else "vac_add", person["name"], ", ".join(d.isoformat() for d in inserted))
+    log_audit(m.from_user.id, kind + "_add", person["name"], ", ".join(d.isoformat() for d in inserted))
     bot.reply_to(m, " ".join(parts), reply_markup=confirm_keyboard("cancel:%s:%d:%s" % (kind, person["id"], bid)))
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("cancel:"))
@@ -532,7 +572,7 @@ def cb_cancel(c):
     n = 0
     for ds in batch["days"]:
         n += max(execq("DELETE FROM unavail WHERE staff_id=? AND day=? AND kind=?", (person["id"], ds, kind)), 0)
-    log_audit(c.from_user.id, "busy_del" if kind == "busy" else "vac_del", person["name"], "отмена по кнопке: " + ", ".join(batch["days"]))
+    log_audit(c.from_user.id, kind + "_del", person["name"], "отмена по кнопке: " + ", ".join(batch["days"]))
     bot.answer_callback_query(c.id, "Отменено: %d дн." % n)
     try:
         bot.edit_message_text("↩️ Отменено: %d дн. (только из этого сообщения)." % n, c.message.chat.id, c.message.message_id)
@@ -763,6 +803,7 @@ _TABLE_CSS = [
     "th .mm{font-size:9px;color:#555}",
     "th.off,.off{background:#d9d9d9}",
     "th.off .dd{color:#777}",
+    ".vrng{min-width:220px;text-align:left;padding:3px 6px;white-space:nowrap}",
     ".name{min-width:120px;text-align:left;white-space:nowrap;font-weight:bold;background:#f5f5f5}",
     ".duty{background:#b7e1a1;font-weight:bold}",
     ".vac{background:#ffe9a8;font-weight:bold}",
@@ -901,38 +942,45 @@ def schedule_duties_html(year, month):
     return "\n".join(html), None
 
 def schedule_vacations_html(year, month):
-    # график отпусков: только клетки отпусков + список диапазонами
+    # график отпусков: ФИО | основной отпуск | дополнительный отпуск
     ndays, off, norm, staff, duty, unav = _sched_common(year, month)
-    def cell(sid, ds):
-        if ds in unav.get(sid, {}).get("vac", ()):
-            return '<td class="vac">о</td>'
-        return '<td class="off"></td>' if off(ds) else "<td></td>"
-    head = _day_header(year, ndays, month, off)
-    rows = []
+    def ranges(sid, kind):
+        days = sorted(int(x[8:10]) for x in unav.get(sid, {}).get(kind, ())
+                      if x[:7] == "%04d-%02d" % (year, month))
+        out = []
+        i = 0
+        while i < len(days):
+            j = i
+            while j + 1 < len(days) and days[j + 1] == days[j] + 1:
+                j += 1
+            if j == i:
+                out.append("%02d.%02d" % (days[i], month))
+            else:
+                out.append("с %s по %s (%d дн.)" % ("%02d.%02d" % (days[i], month),
+                                                    "%02d.%02d" % (days[j], month), j - i + 1))
+            i = j + 1
+        return "; ".join(out)
+    rows, tot_main, tot_extra = [], 0, 0
     for s in staff:
-        vac_days = unav.get(s["id"], {}).get("vac", set())
-        n = sum(1 for d in range(1, ndays + 1)
-                if "%04d-%02d-%02d" % (year, month, d) in vac_days)
-        cells = [cell(s["id"], "%04d-%02d-%02d" % (year, month, d)) for d in range(1, ndays + 1)]
-        rows.append('<tr><td class="name">%s</td>%s<td class="sum">%d</td></tr>'
-                    % (esc(s["name"]), "".join(cells), n))
-    vac_rows = _vac_ranges(staff, unav, year, month)
+        main, extra = ranges(s["id"], "vac"), ranges(s["id"], "vac2")
+        dm = sum(1 for x in unav.get(s["id"], {}).get("vac", ()) if x[:7] == "%04d-%02d" % (year, month))
+        de = sum(1 for x in unav.get(s["id"], {}).get("vac2", ()) if x[:7] == "%04d-%02d" % (year, month))
+        tot_main += dm; tot_extra += de
+        rows.append('<tr><td class="name">%s</td><td class="vrng">%s</td><td class="vrng">%s</td></tr>'
+                    % (esc(s["name"]), esc(main) if main else "—", esc(extra) if extra else "—"))
     title = "График отпусков ОАиР КМХЦ на %s %d" % (MONTH_NOM[month - 1].upper(), year)
     html = list(_TABLE_CSS)
     html += [
         "<title>%s</title>" % esc(title),
         "</style></head><body>",
         "<h1>%s</h1>" % esc(title),
-        "<div class='legend'>о — отпуск; серым выделены выходные и праздники. В правом столбце — дней отпуска в этом месяце. Таблицу можно листать вбок.</div>",
+        "<div class='legend'>Основной и дополнительный отпуск в этом месяце; «—» — отпуска нет. Даты задаются в чате: «в отпуск с 5 по 20 июля» — основной, «доп отпуск с 1 по 10 августа» — дополнительный.</div>",
         "<button class='noprint' onclick='window.print()'>🖨 Печать</button>",
-        "<div class='sc'><table><tr><th class='name'>ФИО</th>%s<th>Дней</th></tr>" % "".join(head),
+        "<div class='sc'><table><tr><th class='name'>ФИО</th><th class='vrng'>Основной отпуск</th><th class='vrng'>Дополнительный отпуск</th></tr>",
         "".join(rows),
         "</table></div>",
+        "<div class='legend'>Всего в этом месяце: основной — %d дн., дополнительный — %d дн.</div>" % (tot_main, tot_extra),
     ]
-    if vac_rows:
-        html += ["<h2>Список отпусков</h2><ul>%s</ul>" % "".join(vac_rows)]
-    else:
-        html += ["<h2>Отпусков в этом месяце нет</h2>"]
     html += ["</body></html>"]
     return "\n".join(html), None
 
@@ -1025,7 +1073,7 @@ def cmd_send(m):
 def cmd_all(m):
     rows = q("""SELECT s.name,
                 (SELECT group_concat(substr(day,9,2), ', ') FROM duties d WHERE d.staff_id=s.id) AS duties,
-                (SELECT group_concat(substr(day,9,2) || (CASE kind WHEN 'vac' THEN ' (отпуск)' ELSE '' END), ', ')
+                (SELECT group_concat(substr(day,9,2) || (CASE kind WHEN 'vac' THEN ' (отпуск)' WHEN 'vac2' THEN ' (доп. отпуск)' ELSE '' END), ', ')
                    FROM unavail u WHERE u.staff_id=s.id) AS busy
                 FROM staff s ORDER BY s.id""")
     lines = ["📊 <b>Сводка</b>"]
@@ -1055,7 +1103,7 @@ def cmd_duty(m):
     conflicts = []
     for d in dates:
         u = q("SELECT kind FROM unavail WHERE staff_id=? AND day=?", (person["id"], d.isoformat()), one=True)
-        if u: conflicts.append("%s (%s)" % (d.strftime("%d.%m"), "отпуск" if u["kind"] == "vac" else "не может"))
+        if u: conflicts.append("%s (%s)" % (d.strftime("%d.%m"), _kind_lbl(u["kind"])))
     if conflicts:
         bot.reply_to(m, "У <b>%s</b> на эти дни запреты: %s. Сначала уберите их — тапом в графике или /удалить_немогу." % (esc(person["name"]), ", ".join(conflicts)))
         return
@@ -1148,7 +1196,7 @@ def cmd_text(m):
     elif re.match(r"^могу\b", t):
         cmd_mogu(m)
     elif "отпуск" in t:
-        handle_unavail(m, "vac")
+        handle_unavail(m, "vac2" if _dop_extra(t) else "vac")
     # иначе — молчим: это просто общение в группе
 
 # ---------------- мини-апп (веб-сервер) ----------------
@@ -1421,7 +1469,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(409, json.dumps({"error": "Здесь дежурство — сначала снимите его одинарным тапом."}, ensure_ascii=False)); return
             u_row = q("SELECT kind FROM unavail WHERE staff_id=? AND day=?", (staff_id, day), one=True)
             if u_row:
-                if u_row["kind"] == "vac":
+                if u_row["kind"] in ("vac", "vac2"):
                     self._send(409, json.dumps({"error": "Это отпуск — снимите его одинарным тапом."}, ensure_ascii=False)); return
                 execq("DELETE FROM unavail WHERE staff_id=? AND day=? AND kind='busy'", (staff_id, day))
                 log_audit(tg_id, "busy_del", target_name, day)
@@ -1439,10 +1487,10 @@ class Handler(BaseHTTPRequestHandler):
 
         u_row = q("SELECT kind FROM unavail WHERE staff_id=? AND day=?", (staff_id, day), one=True)
         if u_row:
-            if u_row["kind"] == "vac" and not admin:
+            if u_row["kind"] in ("vac", "vac2") and not admin:
                 self._send(409, json.dumps({"error": "Это отпуск — запись убирает админ (напишите админу в чат)."}, ensure_ascii=False)); return
             execq("DELETE FROM unavail WHERE staff_id=? AND day=? AND kind=?", (staff_id, day, u_row["kind"]))
-            log_audit(tg_id, "vac_del" if u_row["kind"] == "vac" else "busy_del", target_name, day)
+            log_audit(tg_id, "vac_del" if u_row["kind"] == "vac" else ("vac2_del" if u_row["kind"] == "vac2" else "busy_del"), target_name, day)
             self._send(200, json.dumps({"ok": True, "duty": False, "unavail": False}, ensure_ascii=False)); return
 
         if admin:
