@@ -55,10 +55,11 @@
   .cv { position: absolute; right: 2px; bottom: 0; font-size: 9px; font-style: normal; font-weight: bold; color: #0b7285; line-height: 1; pointer-events: none; }
   td.hours { min-width: 52px; font-weight: 600; background: #fafbfd; }
   td.hours.over { color: #c92a2a; }
-  .duty::after, .unavail::after, .vac::after { content: ""; width: 14px; height: 14px; border-radius: 50%; display: block; }
+  .duty::after, .unavail::after, .vac::after, .vac2::after { content: ""; width: 14px; height: 14px; border-radius: 50%; display: block; }
   .duty::after { background: #23a55a; }
   .unavail::after { background: #e03131; }
   .vac::after { background: #e03131; box-shadow: inset 0 0 0 3px #fff; }
+  .vac2::after { background: #f08c00; box-shadow: inset 0 0 0 3px #fff; }
   .vaclist { background: #fff; border-radius: 12px; padding: 12px; line-height: 1.7; }
   .vaclist b { display: block; margin-top: 6px; }
   #toast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); background: #1c2733; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity .25s; max-width: 90%; text-align: center; z-index: 10; }
@@ -368,7 +369,7 @@ function render() {
   for (const k in (data.duties || {})) dutyMap[k] = new Set(data.duties[k]);
   const coverMap = data.cover || {};
   for (const k in (data.unavail || {})) {
-    unMap[k] = { busy: new Set(data.unavail[k].busy || []), vac: new Set(data.unavail[k].vac || []) };
+    unMap[k] = { busy: new Set(data.unavail[k].busy || []), vac: new Set(data.unavail[k].vac || []), vac2: new Set(data.unavail[k].vac2 || []) };
   }
   const myRow = profile && profile.id ? (data.staff || []).find(s => s.tg_id === profile.id) : null;
   const isAdmin = !!(profile && profile.admin);
@@ -397,6 +398,7 @@ function render() {
         }
       }
       else if (unMap[s.id] && unMap[s.id].vac.has(ds)) { inner.push("<span class='vac'></span>"); }
+      else if (unMap[s.id] && unMap[s.id].vac2 && unMap[s.id].vac2.has(ds)) { inner.push("<span class='vac2'></span>"); }
       else if (unMap[s.id] && unMap[s.id].busy.has(ds)) { inner.push("<span class='unavail'></span>"); }
       inner.push("</div>");
       const clickable = isAdmin || mine;
@@ -406,25 +408,31 @@ function render() {
   }
   document.getElementById("tbl").innerHTML = html;
 
-  const vacLines = [];
-  for (const s of (data.staff || [])) {
-    const vac = ((data.unavail || {})[s.id] || {}).vac || [];
-    if (!vac.length) continue;
-    vac.sort();
-    const ranges = [];
-    let a = vac[0], prev = vac[0];
-    for (let i = 1; i <= vac.length; i++) {
-      const cur = vac[i];
-      const expect = new Date(prev.slice(0,4), +prev.slice(5,7)-1, +prev.slice(8,10)+1).toISOString().slice(0,10);
-      if (cur !== expect || !cur) { ranges.push(a === prev ? a : a + " — " + prev); a = cur; }
-      prev = cur || prev;
+  function vacRanges(kind) {
+    const lines = [];
+    for (const s of (data.staff || [])) {
+      const vac = ((data.unavail || {})[s.id] || {})[kind] || [];
+      if (!vac.length) continue;
+      vac.sort();
+      const ranges = [];
+      let a = vac[0], prev = vac[0];
+      for (let i = 1; i <= vac.length; i++) {
+        const cur = vac[i];
+        const expect = new Date(prev.slice(0,4), +prev.slice(5,7)-1, +prev.slice(8,10)+1).toISOString().slice(0,10);
+        if (cur !== expect || !cur) { ranges.push(a === prev ? a : a + " — " + prev); a = cur; }
+        prev = cur || prev;
+      }
+      lines.push("<b>" + s.name + "</b> " + ranges.map(r => {
+        const p = x => x.slice(8,10) + "." + x.slice(5,7);
+        return r.includes("—") ? "с " + p(r.split(" — ")[0]) + " по " + p(r.split(" — ")[1]) : "с " + p(r);
+      }).join(", "));
     }
-    vacLines.push("<b>" + s.name + "</b> " + ranges.map(r => {
-      const p = x => x.slice(8,10) + "." + x.slice(5,7);
-      return r.includes("—") ? "с " + p(r.split(" — ")[0]) + " по " + p(r.split(" — ")[1]) : "с " + p(r);
-    }).join(", "));
+    return lines;
   }
-  document.getElementById("vacView").innerHTML = vacLines.length ? vacLines.join("<br>") : "Отпусков пока нет.";
+  const mainV = vacRanges("vac"), extraV = vacRanges("vac2");
+  document.getElementById("vacView").innerHTML =
+    "<b>Основной отпуск</b><br>" + (mainV.length ? mainV.join("<br>") : "—") +
+    "<br><b>Дополнительный отпуск</b><br>" + (extraV.length ? extraV.join("<br>") : "—");
 }
 
 document.getElementById("tabD").onclick = function() {
