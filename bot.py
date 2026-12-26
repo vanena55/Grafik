@@ -52,7 +52,22 @@ _BATCHES = {}
 
 
 def _fmt_days(days):
-    return ", ".join(d.strftime("%d.%m") for d in days)
+    # «01.04, 02.04 …» → подряд идущие дни склеиваются в периоды: «01.04–20.04»
+    ds = sorted(days)
+    parts, i = [], 0
+    while i < len(ds):
+        j = i
+        while j + 1 < len(ds) and (ds[j + 1] - ds[i]).days == j - i + 1:
+            j += 1
+        if j == i:
+            parts.append(ds[i].strftime("%d.%m"))
+        else:
+            b = ds[j].strftime("%d.%m")
+            if ds[j].year != ds[i].year:
+                b += ds[j].strftime(".%Y")
+            parts.append("%s–%s" % (ds[i].strftime("%d.%m"), b))
+        i = j + 1
+    return ", ".join(parts)
 
 # ---------------- постоянное хранилище базы ----------------
 def _pick_db_path():

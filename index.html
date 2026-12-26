@@ -408,8 +408,12 @@ function render() {
   }
   document.getElementById("tbl").innerHTML = html;
 
+  function nextDay(s) {
+    return new Date(Date.UTC(+s.slice(0,4), +s.slice(5,7)-1, +s.slice(8,10)+1)).toISOString().slice(0,10);
+  }
   function vacRanges(kind) {
     const lines = [];
+    let tot = 0;
     for (const s of (data.staff || [])) {
       const vac = ((data.unavail || {})[s.id] || {})[kind] || [];
       if (!vac.length) continue;
@@ -418,21 +422,24 @@ function render() {
       let a = vac[0], prev = vac[0];
       for (let i = 1; i <= vac.length; i++) {
         const cur = vac[i];
-        const expect = new Date(prev.slice(0,4), +prev.slice(5,7)-1, +prev.slice(8,10)+1).toISOString().slice(0,10);
-        if (cur !== expect || !cur) { ranges.push(a === prev ? a : a + " — " + prev); a = cur; }
+        if (cur !== nextDay(prev) || !cur) { ranges.push([a, prev]); a = cur; }
         prev = cur || prev;
       }
-      lines.push("<b>" + s.name + "</b> " + ranges.map(r => {
-        const p = x => x.slice(8,10) + "." + x.slice(5,7);
-        return r.includes("—") ? "с " + p(r.split(" — ")[0]) + " по " + p(r.split(" — ")[1]) : "с " + p(r);
-      }).join(", "));
+      tot += vac.length;
+      const p = x => x.slice(8,10) + "." + x.slice(5,7);
+      const fmt = r => r[0] === r[1] ? p(r[0])
+        : "с " + p(r[0]) + " по " + p(r[1]) + " (" + (Math.round((new Date(Date.UTC(+r[1].slice(0,4), +r[1].slice(5,7)-1, +r[1].slice(8,10))) - new Date(Date.UTC(+r[0].slice(0,4), +r[0].slice(5,7)-1, +r[0].slice(8,10)))) / 86400000) + 1) + " дн.)";
+      lines.push("<b>" + s.name + "</b> " + ranges.map(fmt).join(", ")
+        + (ranges.length > 1 ? " — всего " + vac.length + " дн." : ""));
     }
-    return lines;
+    return { lines: lines, total: tot };
   }
   const mainV = vacRanges("vac"), extraV = vacRanges("vac2");
   document.getElementById("vacView").innerHTML =
-    "<b>Основной отпуск</b><br>" + (mainV.length ? mainV.join("<br>") : "—") +
-    "<br><b>Дополнительный отпуск</b><br>" + (extraV.length ? extraV.join("<br>") : "—");
+    "<b>Основной отпуск" + (mainV.total ? " — всего " + mainV.total + " дн." : "") + "</b><br>"
+    + (mainV.lines.length ? mainV.lines.join("<br>") : "—")
+    + "<br><b>Дополнительный отпуск" + (extraV.total ? " — всего " + extraV.total + " дн." : "") + "</b><br>"
+    + (extraV.lines.length ? extraV.lines.join("<br>") : "—");
 }
 
 document.getElementById("tabD").onclick = function() {
